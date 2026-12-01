@@ -481,6 +481,9 @@ also exercise the latest Claude Agent SDK and Claude Code CLI.
 python -m pytest
 ```
 
+When a PR bumps the package version, prefix its title with the new semantic version
+in backticks, followed by a colon and space: `` `0.0.0`: PR title ``.
+
 ## Architecture notes
 
 - **Tunnel-first inbound**: with a signing key, the gateway opens an Inkbox tunnel, reconciles mail/text/iMessage webhook subscriptions, and sets the identity's incoming-call action (`auto_accept` + call WebSocket) covering both calling lines.
