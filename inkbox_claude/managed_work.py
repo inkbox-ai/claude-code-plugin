@@ -12,7 +12,8 @@ _current = ContextVar("managed_deliveries", default=())
 def model_failure(error=None, status=None, text=None):
     """Classify a model provider error that ended a turn, or None when it is not one."""
     text = (text or "").lower()
-    if error == "billing_error" or status == 402 or "credit balance" in text or "billing_error" in text:
+    if (error == "billing_error" or status == 402 or "credit balance" in text or "billing_error" in text
+            or "payment_required" in text or "payment required" in text):
         return "model_quota_exceeded"
     if (error == "authentication_failed" or status in {401, 403}
             or "authentication_error" in text or "permission_error" in text):

@@ -105,6 +105,7 @@ PROVIDER_ERRORS = [
     (_provider_error("invalid_request", 400, 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
                      '"message":"Your credit balance is too low to access the API."}}'), "model_quota_exceeded"),
     (_provider_error("billing_error", None, "Credit exhausted"), "model_quota_exceeded"),
+    (_provider_error("unknown", None, 'API Error: 402 {"error":{"code":"payment_required"}}'), "model_quota_exceeded"),
     (_provider_error("unknown", 403, 'API Error: 403 {"type":"error","error":{"type":"permission_error"}}'),
      "model_auth_failed"),
     (_provider_error("unknown", 529, 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}', tool=True),
