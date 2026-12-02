@@ -727,6 +727,8 @@ class ContactSession:
                 outcome = "cancelled" if turn.cancelled or self._interrupting else "completed"
             except _TerminalReplyUncertain as exc:
                 outcome = "uncertain"
+                # The reply send is unconfirmed, so the delivery stays unknown even after a classified error.
+                turn.failure = None
                 if turn.completion is not None and not turn.completion.done():
                     turn.completion.set_exception(exc)
                 if turn.future is not None and not turn.future.done():

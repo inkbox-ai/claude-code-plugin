@@ -90,6 +90,45 @@ def test_terminal_reply_settlement_preserves_uncertain_delivery(tmp_path, monkey
     asyncio.run(run(Mock(side_effect=OSError("unreadable journal")), False))
 
 
+def test_unconfirmed_reply_after_a_classified_error_keeps_the_delivery_unknown(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from inkbox_claude import sessions
+
+    class Result:
+        result = "API Error: 402 payment_required"
+        session_id = None
+        is_error = True
+        api_error_status = 402
+        subtype = "success"
+
+    class Client:
+        async def query(self, _text):
+            pass
+
+        async def receive_response(self):
+            yield Result()
+
+    monkeypatch.setattr(sessions, "ResultMessage", Result)
+
+    async def run():
+        session = make_session([])
+        session._ensure_client = AsyncMock(return_value=Client())
+        remote = SimpleNamespace(terminal_replies=lambda **_: SimpleNamespace(lookup=Mock(return_value={"state": "pending", "submitted": True})))
+        session._mcp_bridge = SimpleNamespace(root=tmp_path, remote=remote, calls={})
+        session.notify_activity = AsyncMock()
+        work = managed_work.DeliveryWork()
+        with managed_work.scope((work,)):
+            await session._queue.put(_Turn(text="synthetic", mode="sms", reply_meta={"message_id": "inbound"}))
+        work.seal()
+        await session._drain()
+        assert await work.done is False
+        assert (work.failure, work.uncertain) == (None, True)
+
+    asyncio.run(run())
+
+
 def _provider_error(error, status, text, *, tool=False, result=None):
     from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
