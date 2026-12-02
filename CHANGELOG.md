@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.34 (unreleased)
+
+- Report why a managed delivery's Claude turn failed when the model provider refused it: `DeliveryWork.failure` is `model_quota_exceeded` for credit or billing refusals, `model_auth_failed` for authentication or permission errors, and `model_unavailable` for rate limits, overload, and server errors that remain after Claude Code's own retries. Such a turn has ended, so `DeliveryWork.uncertain` stays false; any other failure still leaves the outcome unknown. A normal turn that ends with one of these errors now resolves its delivery work as failed instead of completed.
+- Require Inkbox SDK 0.7.44.
+
 ## 0.2.33 (unreleased)
 
 - Fail an inbound A2A task with a short generic reason when its Claude turn ends in an error or raises, instead of completing it with the error text or leaving it working. A transient error while failing the task is retried, and a turn cut short by shutdown is left to run again on restart. A task the agent already completed, failed, or handed back to the caller is not changed, and neither is a task that was canceled.

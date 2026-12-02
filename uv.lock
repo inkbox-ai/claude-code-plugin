@@ -408,7 +408,7 @@ wheels = [
 
 [[package]]
 name = "claude-code-plugin"
-version = "0.2.33"
+version = "0.2.34"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -424,7 +424,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.9" },
     { name = "audioop-lts", marker = "python_full_version >= '3.13'", specifier = ">=0.2.1" },
     { name = "claude-agent-sdk", specifier = "==0.2.158" },
-    { name = "inkbox", git = "https://github.com/inkbox-ai/inkbox.git?subdirectory=sdk%2Fpython&rev=dbcc15ccd2304e6104e6dd5286155d923698294e" },
+    { name = "inkbox", git = "https://github.com/inkbox-ai/inkbox.git?subdirectory=sdk%2Fpython&rev=8e8e62f048dfa58131a426158efa26206db78b83" },
     { name = "psutil", specifier = ">=5.9,<8" },
     { name = "segno", specifier = ">=1.5" },
 ]
@@ -699,8 +699,8 @@ wheels = [
 
 [[package]]
 name = "inkbox"
-version = "0.7.41"
-source = { git = "https://github.com/inkbox-ai/inkbox.git?subdirectory=sdk%2Fpython&rev=dbcc15ccd2304e6104e6dd5286155d923698294e#dbcc15ccd2304e6104e6dd5286155d923698294e" }
+version = "0.7.44"
+source = { git = "https://github.com/inkbox-ai/inkbox.git?subdirectory=sdk%2Fpython&rev=8e8e62f048dfa58131a426158efa26206db78b83#8e8e62f048dfa58131a426158efa26206db78b83" }
 dependencies = [
     { name = "argon2-cffi" },
     { name = "certifi" },

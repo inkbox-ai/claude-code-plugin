@@ -83,8 +83,10 @@ except ImportError:  # pragma: no cover - direct local import/test fallback
     )
     from prompts import build_channel_prompt, frame_inbound, mentions_agent
 
-class ClaudeNotLoggedInError(RuntimeError):
+class ClaudeNotLoggedInError(managed_work.ModelTurnError):
     """The native host needs refreshed authentication, not a cleared conversation."""
+
+    failure = "model_auth_failed"
 
 
 logger = logging.getLogger(__name__)
@@ -146,6 +148,7 @@ class _Turn:
     fail_on_error: bool = False
     run_timeout: Optional[float] = None
     timed_out: bool = False
+    failure: Optional[str] = None
     retry_wake: asyncio.Event = field(default_factory=asyncio.Event)
     whatsapp_send_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -787,7 +790,7 @@ class ContactSession:
                     return
             finally:
                 if self._deferred_turn is not turn:
-                    managed_work.finish(turn, outcome)
+                    managed_work.finish(turn, outcome, turn.failure)
                 delivery_scope.__exit__(None, None, None)
 
     async def _wait_channel_retry(self, turn: _Turn, *, close_host: bool) -> None:
@@ -1265,6 +1268,7 @@ class ContactSession:
             a2a_token = A2A_TURN_CONTEXT.set(turn.a2a_context)
         try:
             while True:
+                turn.failure = None
                 try:
                     client = await self._ensure_client()
                     if turn.authorize is not None:
@@ -1298,20 +1302,25 @@ class ContactSession:
                     final: Optional[str] = None
                     completed = False
                     terminal_observed = False
+                    api_error = api_error_text = None
                     async for message in client.receive_response():
                         auth_failed = (getattr(message, "error", None) == "authentication_failed"
                             or (getattr(message, "is_error", False) and "not logged in" in str(getattr(message, "result", "")).lower()))
                         if auth_failed:
+                            turn.failure = ClaudeNotLoggedInError.failure
                             # A login rejection is retryable only before any host
                             # execution. A late auth failure can follow tool effects.
                             if turn.execution_observed or getattr(message, "num_turns", 0) != 0:
-                                raise RuntimeError("Claude authentication failed after possible execution; outcome is unconfirmed")
+                                raise managed_work.ModelTurnError("Claude authentication failed after possible execution; outcome is unconfirmed", turn.failure)
                             raise ClaudeNotLoggedInError("Claude login is unavailable; run /login on the bridge machine")
                         if isinstance(message, (AssistantMessage, ResultMessage)):
                             turn.execution_observed = True
                         if generation != self._client_generation:
                             raise RuntimeError("The host turn was superseded")
                         if isinstance(message, AssistantMessage):
+                            if getattr(message, "error", None):
+                                api_error = message.error
+                                api_error_text = " ".join(block.text for block in message.content if isinstance(block, TextBlock))
                             for block in message.content:
                                 if isinstance(block, TextBlock):
                                     chunks.append(block.text)
@@ -1323,6 +1332,9 @@ class ContactSession:
                                                                "tool:" + block.name)
                         elif isinstance(message, ResultMessage):
                             terminal_observed = True
+                            if getattr(message, "is_error", False):
+                                turn.failure = managed_work.model_failure(
+                                    api_error, getattr(message, "api_error_status", None), message.result or api_error_text)
                             if turn.checkpoint is not None:
                                 completed = not message.is_error and message.subtype == "success"
                             final = message.result
@@ -1332,7 +1344,8 @@ class ContactSession:
                                 if turn.checkpoint is not None:
                                     turn.checkpoint("submitted")
                             if turn.fail_on_error and (message.is_error or message.subtype != "success"):
-                                raise RuntimeError(f"Claude turn ended with {message.subtype or 'an error'}")
+                                error = f"Claude turn ended with {message.subtype or 'an error'}"
+                                raise managed_work.ModelTurnError(error, turn.failure) if turn.failure else RuntimeError(error)
                     if turn.checkpoint is not None and (not completed or not self.resume_session_id):
                         raise RuntimeError("Companion host completion could not be confirmed")
                     if turn.mode == "whatsapp" and not terminal_observed:
