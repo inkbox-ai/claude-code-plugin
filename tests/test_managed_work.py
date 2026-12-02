@@ -90,14 +90,14 @@ def test_terminal_reply_settlement_preserves_uncertain_delivery(tmp_path, monkey
     asyncio.run(run(Mock(side_effect=OSError("unreadable journal")), False))
 
 
-def _provider_error(error, status, text, *, tool=False):
+def _provider_error(error, status, text, *, tool=False, result=None):
     from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
     content = [ToolUseBlock(id="tool-1", name="Bash", input={"command": "true"})] if tool else []
     return [
         AssistantMessage(content=[*content, TextBlock(text=text)], model="synthetic", error=error),
         ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=True, num_turns=1,
-                      session_id="synthetic-session", result=text, api_error_status=status),
+                      session_id="synthetic-session", result=result or text, api_error_status=status),
     ]
 
 
@@ -105,6 +105,7 @@ PROVIDER_ERRORS = [
     (_provider_error("invalid_request", 400, 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
                      '"message":"Your credit balance is too low to access the API."}}'), "model_quota_exceeded"),
     (_provider_error("billing_error", None, "Credit exhausted"), "model_quota_exceeded"),
+    (_provider_error("unknown", None, "Your credit balance is too low", result="Prompt failed"), "model_quota_exceeded"),
     (_provider_error("unknown", None, 'API Error: 402 {"error":{"code":"payment_required"}}'), "model_quota_exceeded"),
     (_provider_error("unknown", 403, 'API Error: 403 {"type":"error","error":{"type":"permission_error"}}'),
      "model_auth_failed"),

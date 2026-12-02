@@ -1334,7 +1334,8 @@ class ContactSession:
                             terminal_observed = True
                             if getattr(message, "is_error", False):
                                 turn.failure = managed_work.model_failure(
-                                    api_error, getattr(message, "api_error_status", None), message.result or api_error_text)
+                                    api_error, getattr(message, "api_error_status", None),
+                                    " ".join(filter(None, (message.result, api_error_text))))
                             if turn.checkpoint is not None:
                                 completed = not message.is_error and message.subtype == "success"
                             final = message.result
