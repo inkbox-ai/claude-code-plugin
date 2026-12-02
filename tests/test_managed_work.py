@@ -150,6 +150,7 @@ PROVIDER_ERRORS = [
      "model_auth_failed"),
     (_provider_error("unknown", 529, 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}', tool=True),
      "model_unavailable"),
+    (_provider_error("rate_limit", 429, 'API Error: 429 {"error":{"code":"insufficient_quota"}}'), "model_quota_exceeded"),
     (_provider_error("rate_limit", 429, "API Error: 429 rate_limit_error"), "model_unavailable"),
     (_provider_error("server_error", 500, "API Error: 500 Internal server error"), "model_unavailable"),
 ]
