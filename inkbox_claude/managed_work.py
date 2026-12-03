@@ -9,10 +9,40 @@ from contextvars import ContextVar
 _current = ContextVar("managed_deliveries", default=())
 
 
+def model_failure(error=None, status=None, text=None):
+    """Classify a model provider error that ended a turn, or None when it is not one."""
+    text = (text or "").lower()
+    if (error == "billing_error" or status == 402 or "credit balance" in text or "billing_error" in text
+            or "insufficient_quota" in text or "payment_required" in text or "payment required" in text):
+        return "model_quota_exceeded"
+    if (error == "authentication_failed" or status in {401, 403}
+            or "authentication_error" in text or "permission_error" in text):
+        return "model_auth_failed"
+    if (error in {"rate_limit", "server_error"} or status == 429 or (status or 0) >= 500
+            or "overloaded_error" in text or "rate_limit_error" in text):
+        return "model_unavailable"
+    return None
+
+
+class ModelTurnError(RuntimeError):
+    """A turn ended with a classified model provider error; nothing is still running."""
+
+    failure = None
+
+    def __init__(self, message, failure=None):
+        super().__init__(message)
+        self.failure = failure or self.failure
+
+
 class DeliveryWork:
+    """``done`` resolves to success; on failure, ``failure`` holds a classified
+    model error code and ``uncertain`` marks a part that failed without one."""
+
     def __init__(self):
         self.parts = set()
         self.failed = False
+        self.uncertain = False
+        self.failure = None
         self.sealed = False
         self.done = asyncio.get_running_loop().create_future()
 
@@ -21,8 +51,10 @@ class DeliveryWork:
             raise RuntimeError("Delivery work was already completed")
         self.parts.add(part)
 
-    def finish(self, part, *, success):
+    def finish(self, part, *, success, failure=None):
         self.failed |= not success
+        self.uncertain |= not success and failure is None
+        self.failure = failure or self.failure
         self.parts.discard(part)
         self.check()
 
@@ -51,9 +83,11 @@ def attach(turn):
             turn.managed_work.append(work)
 
 
-def finish(turn, outcome):
+def finish(turn, outcome, failure=None):
+    # A classified model error outranks completion, never cancellation.
+    success = outcome == "cancelled" or (outcome == "completed" and failure is None)
     for work in turn.managed_work:
-        work.finish(id(turn), success=outcome in {"completed", "cancelled"})
+        work.finish(id(turn), success=success, failure=None if success else failure)
     turn.managed_work.clear()
 
 
@@ -72,9 +106,11 @@ def spawn(coroutine, **kwargs):
         work.add(task)
 
     def finished(done):
-        success = not done.cancelled() and done.exception() is None
+        error = None if done.cancelled() else done.exception()
+        success = not done.cancelled() and error is None
+        failure = error.failure if isinstance(error, ModelTurnError) else None
         for work in owners:
-            work.finish(done, success=success)
+            work.finish(done, success=success, failure=failure)
 
     if owners:
         task.add_done_callback(finished)
