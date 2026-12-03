@@ -603,8 +603,10 @@ endpoint claims a model task or external reply was completed; use a live accepta
 check for that proof. If Claude reports a stale login before any execution, the bridge reconnects once
 without discarding the selected session and then gives local login guidance. An auth
 failure after assistant/tool progress or a nonzero host-turn count is uncertain and
-is never retried as a login refresh; a managed delivery records it as a
-`model_auth_failed` failure, so it is not replayed either.
+is never retried as a login refresh. A managed delivery records it as a
+`model_auth_failed` failure only when the agent sent no reply: after an accepted
+reply it completes, and after an unconfirmed reply its outcome stays unknown.
+It is not replayed either way.
 
 Ordinary Slack/native-iMessage receipts and completed answers are persisted before
 acknowledgement or send. Companion journals, quiet context, Claude session IDs,
