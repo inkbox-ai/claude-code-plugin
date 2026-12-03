@@ -253,3 +253,57 @@ def test_cancelled_turn_ignores_classification():
         assert work.failure is None
 
     asyncio.run(run())
+
+
+def _late_auth():
+    from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock
+
+    return [AssistantMessage(content=[ToolUseBlock(id="tool-1", name="Bash", input={})], model="synthetic"),
+            AssistantMessage(content=[TextBlock(text="Invalid API key")], model="synthetic",
+                             error="authentication_failed")]
+
+
+def _settle_with_receipt(tmp_path, messages, receipt):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    async def run():
+        sent = []
+        session = make_session(sent)
+        session.close = AsyncMock()
+        session.notify_activity = AsyncMock()
+        session._ensure_client = AsyncMock(return_value=_Host(messages))
+        if receipt is not None:
+            replies = SimpleNamespace(lookup=Mock(return_value=receipt))
+            remote = SimpleNamespace(terminal_replies=lambda **_: replies)
+            session._mcp_bridge = SimpleNamespace(root=tmp_path, remote=remote, calls={})
+        work = managed_work.DeliveryWork()
+        with managed_work.scope((work,)):
+            await session._queue.put(_Turn(text="synthetic", mode="sms", reply_meta={"message_id": "inbound"}))
+        work.seal()
+        await session._drain()
+        return (await work.done, work.failure, work.uncertain), [item[1] for item in sent]
+    return asyncio.run(run())
+
+
+ACCEPTED = {"state": "accepted"}
+UNCONFIRMED = {"state": "pending", "submitted": True}
+REFUSAL = _provider_error("rate_limit", 429, "API Error: 429 rate_limit_error", tool=True)
+
+
+@pytest.mark.parametrize("messages", [REFUSAL, _late_auth()], ids=["result_error", "late_auth"])
+def test_refusal_after_an_accepted_reply_completes_without_an_apology(tmp_path, messages):
+    assert _settle_with_receipt(tmp_path, messages, ACCEPTED) == ((True, None, False), [])
+
+
+@pytest.mark.parametrize("messages", [REFUSAL, _late_auth()], ids=["result_error", "late_auth"])
+def test_refusal_after_an_unconfirmed_reply_stays_unknown(tmp_path, messages):
+    assert _settle_with_receipt(tmp_path, messages, UNCONFIRMED) == ((False, None, True), [])
+
+
+def test_refusal_without_a_reply_sends_the_generic_apology_not_the_provider_text(tmp_path):
+    from inkbox_claude.sessions import MODEL_FAILURE_REPLY
+
+    state, sent = _settle_with_receipt(tmp_path, REFUSAL, None)
+    assert state == (False, "model_unavailable", False)
+    assert sent == [MODEL_FAILURE_REPLY]

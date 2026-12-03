@@ -244,6 +244,9 @@ def _is_missing_resume_error(exc: Exception) -> bool:
     return "No conversation found with session ID" in _exception_text(exc)
 
 
+MODEL_FAILURE_REPLY = "Sorry, I hit an error while working on that and had to stop. Try sending it again."
+
+
 def _turn_error_notice(exc: Exception) -> str:
     """Build the text the human sees when a Claude turn cannot start/finish."""
     if isinstance(exc, ClaudeNotLoggedInError):
@@ -1385,6 +1388,17 @@ class ContactSession:
                     await self._clear_stale_resume()
                     generation = self._client_generation
         except Exception as exc:
+            # A refusal after the agent's reply went out does not undo the reply.
+            if turn.future is None and isinstance(exc, managed_work.ModelTurnError):
+                reply_state = self._reply_settlement(turn)
+                if reply_state is not None:
+                    turn.failure = None
+                if reply_state == "accepted":
+                    if turn.mode == "whatsapp":
+                        await self.receipt(turn.mode, turn.reply_meta or {}, "done")
+                    return ""
+                if reply_state == "uncertain":
+                    raise _TerminalReplyUncertain("Terminal reply delivery could not be confirmed") from exc
             # A capture turn must always settle its waiter — surface the error
             # there. A normal turn re-raises so _drain shows the human a notice.
             if turn.future is not None and not turn.future.done():
@@ -1422,14 +1436,16 @@ class ContactSession:
 
         if turn.mode == "whatsapp" and turn.reply_meta is not None:
             turn.reply_meta["host_terminal"] = True
-        if self._mcp_bridge is not None and self._mcp_bridge.remote is not None:
-            from .terminal_reply import settlement, source as reply_source
-            journal = self._mcp_bridge.root / ("reply-" + hashlib.sha256(self.chat_id.encode()).hexdigest() + ".sqlite")
-            reply_state = settlement(self._mcp_bridge.remote, reply_source(turn.mode, turn.reply_meta), journal)
-            if reply_state == "uncertain":
-                raise _TerminalReplyUncertain("Terminal reply delivery could not be confirmed")
-            if reply_state == "accepted":
-                self._current_channel_tool_delivery = True
+        reply_state = self._reply_settlement(turn)
+        if reply_state == "uncertain":
+            raise _TerminalReplyUncertain("Terminal reply delivery could not be confirmed")
+        if reply_state == "accepted":
+            # The agent's reply went out, so a later refusal does not fail the delivery.
+            turn.failure = None
+            self._current_channel_tool_delivery = True
+        elif turn.failure:
+            # A refused turn sends one generic apology, never the provider's error text.
+            reply = MODEL_FAILURE_REPLY
         if turn.mode == "imessage" and self.cfg.imessage_threaded_replies:
             duplicate = any(owner is turn and text == reply and target == (turn.reply_meta or {}).get("imessage_reply_target")
                             for owner, text, target in self._imessage_tool_outputs)
@@ -1477,6 +1493,14 @@ class ContactSession:
             await self._deliver_reply(turn, reply)
         else:
             await self.receipt(turn.mode, turn.reply_meta or {}, "done")
+
+    def _reply_settlement(self, turn: _Turn) -> Optional[str]:
+        """The terminal reply receipt for this turn: accepted, uncertain or None."""
+        if self._mcp_bridge is None or self._mcp_bridge.remote is None:
+            return None
+        from .terminal_reply import settlement, source as reply_source
+        journal = self._mcp_bridge.root / ("reply-" + hashlib.sha256(self.chat_id.encode()).hexdigest() + ".sqlite")
+        return settlement(self._mcp_bridge.remote, reply_source(turn.mode, turn.reply_meta), journal)
 
     async def _clear_stale_resume(self) -> None:
         """Forget a stale Claude resume id and reset conversation-scoped state."""
