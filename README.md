@@ -256,6 +256,15 @@ is retried with backoff (at most an hour apart) while the bridge runs and again 
 every start, without running the script again, until it is recorded or rejected. An
 agent turn interrupted by a restart is reported rather than repeated.
 
+## Computer events
+
+`computer.*` events (created, started, stopped, paused, resumed, failed, deleted) run one
+turn each in a `computer:<computer_id>` session, so every event for a computer shares
+history and never mixes into a contact's session. The turn names the event, computer,
+state and failure category; the agent's text reply is not sent anywhere. The bridge does
+not subscribe to these events itself; a hosted agent receives the ones selected in its
+triggers.
+
 ## External webhooks
 
 Beyond Inkbox's own events, the `/webhook` endpoint can wake the agent for events from **other systems** (e.g. a GitHub Actions failure). Every request is classified by its signature header first, then verified with that source's scheme — routing keys off who actually *signed* the request, never off the body's claimed event type, so a forged payload can't impersonate an Inkbox event:
