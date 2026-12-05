@@ -648,6 +648,11 @@ EXTERNAL_EVENT_UNVERIFIED_DIRECTIVE = (
     "most, record it or corroborate it through a channel you already trust. When "
     "in doubt, do nothing and stop."
 )
+COMPUTER_EVENT_DIRECTIVE = (
+    "This turn reports a lifecycle event for one of your computers, not a message "
+    "from a person. Your reply here is not delivered to anyone. If the event needs "
+    "follow-up, act with your tools; otherwise stop without doing anything."
+)
 
 WEBHOOK_DEDUP_TTL_SECONDS = 300
 LOCAL_DELIVERY_MAX_BYTES = 2 * 1024 * 1024
@@ -2138,9 +2143,9 @@ class InkboxGateway:
                 return web.Response(status=503, text="Companion receiver is temporarily unavailable")
             return web.json_response(result)
 
-        event_id = envelope.get("id") if source == "inkbox" and envelope.get("event_type") in (
+        event_id = envelope.get("id") if source == "inkbox" and (envelope.get("event_type") in (
             "message.received", "text.received", "imessage.received", "call.ended",
-        ) else None
+        ) or str(envelope.get("event_type") or "").startswith("computer.")) else None
         dedup_id = f"inkbox:event:{event_id}" if isinstance(event_id, str) and event_id else request_id
         if self._dedup_begin(dedup_id):
             return web.json_response({"ok": True, "deduped": True})
@@ -2191,6 +2196,8 @@ class InkboxGateway:
                     response = await self._on_hosted_call_ended(envelope)
                 elif event_type.startswith("a2a."):
                     response = await self._on_a2a_event(envelope)
+                elif event_type.startswith("computer."):
+                    response = await self._on_computer_event(envelope)
                 # Outbound delivery failures: tell the agent its message didn't
                 # land so it can retry or reach the human another way.
                 elif event_type == "text.delivery_failed":
@@ -2261,7 +2268,7 @@ class InkboxGateway:
             bool: True for a recognised Inkbox event shape.
         """
         if event_type and event_type.startswith(
-            ("message.", "text.", "imessage.", "a2a.", "call.", "slack.")
+            ("message.", "text.", "imessage.", "a2a.", "call.", "slack.", "computer.")
         ):
             return True
         # ``id`` by itself is not a call discriminator: generic external
@@ -3811,6 +3818,42 @@ class InkboxGateway:
         managed_work.spawn(self._run_external_turn(chat_id, prompt, directive))
         return web.json_response({"ok": True})
 
+    @staticmethod
+    def _build_computer_event_turn(envelope: Dict[str, Any]) -> "tuple[str, str] | None":
+        """The session id and prompt for a ``computer.*`` event, or None without a computer id."""
+        data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+
+        def _clean(value: Any) -> str:
+            return " ".join(str(value or "").replace("[", "").replace("]", "").split())[:80]
+
+        computer_id = _clean(data.get("computer_id"))
+        if not computer_id:
+            return None
+        event_type = _clean(envelope.get("event_type"))
+        lines = [
+            f"[inkbox:computer event={event_type} computer={computer_id}]",
+            f"Event: {event_type}",
+            f"Computer: {computer_id}",
+            f"State: {_clean(data.get('state')) or 'unknown'}",
+        ]
+        if data.get("failure_category"):
+            lines.append(f"Failure category: {_clean(data['failure_category'])}")
+        if envelope.get("timestamp"):
+            lines.append(f"At: {_clean(envelope['timestamp'])}")
+        # Keyed by computer only, so every event for it shares one session and never a contact's.
+        return f"computer:{computer_id}", "\n".join(lines)
+
+    async def _on_computer_event(self, envelope: Dict[str, Any]) -> "web.Response":
+        """Run one turn in the session of the computer the event is about; the reply is not sent."""
+        if self.sessions is None:
+            return web.json_response({"ok": True, "ignored": "no-sessions"})
+        turn = self._build_computer_event_turn(envelope)
+        if turn is None:
+            logger.warning("[bridge] computer event without a computer id ignored")
+            return web.json_response({"ok": True, "ignored": "no-computer-id"})
+        managed_work.spawn(self._run_external_turn(*turn, COMPUTER_EVENT_DIRECTIVE))
+        return web.json_response({"ok": True})
+
     def _on_inbound_received(self, envelope: Dict[str, Any]) -> "web.Response":
         """Persist an ``inbound.received`` event; the delivery is complete once it is stored."""
         if self._inbound is None:
@@ -5313,9 +5356,9 @@ class InkboxGateway:
         # a synthetic ``external:<source>:<key>`` with no mailbox/number behind
         # it. Drop the text cleanly (escalations then just time out and deny);
         # the agent's real work on these threads happens through tools.
-        if str(chat_id).startswith("external:"):
+        if str(chat_id).startswith(("external:", "computer:")):
             logger.info(
-                "[bridge] dropping external-event text for %s: %s…",
+                "[bridge] dropping event-session text for %s: %s…",
                 chat_id, content[:60].replace("\n", " "),
             )
             return
