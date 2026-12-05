@@ -3851,7 +3851,9 @@ class InkboxGateway:
         if turn is None:
             logger.warning("[bridge] computer event without a computer id ignored")
             return web.json_response({"ok": True, "ignored": "no-computer-id"})
-        managed_work.spawn(self._run_external_turn(*turn, COMPUTER_EVENT_DIRECTIVE))
+        task = managed_work.spawn(self._run_external_turn(*turn, COMPUTER_EVENT_DIRECTIVE, strict=True))
+        # Already logged; retrieving it keeps an unmanaged failure from warning again.
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
         return web.json_response({"ok": True})
 
     def _on_inbound_received(self, envelope: Dict[str, Any]) -> "web.Response":
@@ -4973,12 +4975,12 @@ class InkboxGateway:
         except Exception:
             logger.exception("[bridge] A2A catch-up failed")
 
-    async def _run_external_turn(self, chat_id: str, prompt: str, directive: str) -> None:
+    async def _run_external_turn(self, chat_id: str, prompt: str, directive: str, *, strict: bool = False) -> None:
         try:
             # The directive rides on the session's system prompt (per-event
             # session, so it can never leak into a human conversation).
             session = self.sessions.get(chat_id, system_prompt_extra=directive)
-            reply = await session.run_consult(prompt)
+            reply = await session.run_consult(prompt, fail_on_error=strict)
             # The reply text isn't delivered anywhere — log it so a run where
             # the agent talked instead of acting is diagnosable.
             logger.info(
@@ -4987,6 +4989,9 @@ class InkboxGateway:
             )
         except Exception:
             logger.exception("[bridge] external-event turn failed: %s", chat_id)
+            # A strict turn's failure must reach its hosted delivery instead of settling it as completed.
+            if strict:
+                raise
 
     # ------------------------------------------------------------------
     # Inbound: live calls (Inkbox STT/TTS text-frame bridge)

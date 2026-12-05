@@ -134,3 +134,63 @@ def test_computer_session_text_is_not_sent():
     asyncio.run(gw.send_to_contact(f"computer:{COMPUTER_A}", "Noted.", "sms", {"to": "+15550100"}))
     with pytest.raises(RuntimeError):
         asyncio.run(gw.send_to_contact("contact-1", "Noted.", "sms", {"to": "+15550100"}))
+
+
+def _hosted_turn(monkeypatch, receive):
+    from unittest.mock import AsyncMock
+
+    from inkbox_claude import sessions
+    from tests.test_sessions import make_session
+
+    class Result:
+        session_id = None
+
+    class Client:
+        async def query(self, _text):
+            pass
+
+        async def receive_response(self):
+            async for message in receive(Result):
+                yield message
+
+    monkeypatch.setattr(sessions, "ResultMessage", Result)
+    session = make_session([])
+    session._ensure_client = AsyncMock(return_value=Client())
+    session.close = AsyncMock()
+    gw = _gateway()
+    gw.sessions.get = lambda chat_id, system_prompt_extra="": session
+
+    async def scenario():
+        work = managed_work.DeliveryWork()
+        with managed_work.scope((work,)):
+            await gw._dispatch_verified(_envelope("computer.failed", COMPUTER_A, event_id="evt-1", state="failed"), "inkbox", "r")
+        work.seal()
+        return await asyncio.wait_for(work.done, 5), work.failure, work.uncertain
+
+    return asyncio.run(scenario())
+
+
+def test_unclassified_turn_error_does_not_complete_the_hosted_delivery(monkeypatch):
+    async def receive(_result):
+        raise RuntimeError("synthetic transport failure")
+        yield
+
+    assert _hosted_turn(monkeypatch, receive) == (False, None, True)
+
+
+def test_unsuccessful_terminal_result_does_not_complete_the_hosted_delivery(monkeypatch):
+    async def receive(result):
+        message = result()
+        message.result, message.is_error, message.subtype, message.api_error_status = "Tool loop failed", True, "error_during_execution", None
+        yield message
+
+    assert _hosted_turn(monkeypatch, receive) == (False, None, True)
+
+
+def test_classified_turn_error_settles_the_hosted_delivery_with_its_code(monkeypatch):
+    async def receive(result):
+        message = result()
+        message.result, message.is_error, message.subtype, message.api_error_status = "API Error: 402 payment_required", True, "success", 402
+        yield message
+
+    assert _hosted_turn(monkeypatch, receive) == (False, "model_quota_exceeded", False)

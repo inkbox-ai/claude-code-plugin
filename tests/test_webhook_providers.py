@@ -495,7 +495,7 @@ def test_on_external_event_runs_capture_turn_in_per_event_session():
         def __init__(self):
             self.consults = []
 
-        async def run_consult(self, prompt):
+        async def run_consult(self, prompt, **_kwargs):
             self.consults.append(prompt)
             return ""
 

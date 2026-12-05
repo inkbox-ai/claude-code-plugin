@@ -2,7 +2,7 @@
 
 ## 0.2.35 (unreleased)
 
-- Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed`, and `computer.deleted` events, from a webhook subscription or as hosted deliveries. Each event runs a turn in one `computer:<computer_id>` session per computer, so repeat events for a computer share history and never enter a contact's session. The turn shows the event, computer id, state, failure category when present, and event time; its reply is not sent. A redelivered event runs once. Previously these events were ignored, or treated as external events when `INKBOX_EXTERNAL_EVENTS_ENABLED` was set.
+- Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed`, and `computer.deleted` events, from a webhook subscription or as hosted deliveries. Each event runs a turn in one `computer:<computer_id>` session per computer, so repeat events for a computer share history and never enter a contact's session. The turn shows the event, computer id, state, failure category when present, and event time; its reply is not sent. A redelivered event runs once. A hosted delivery of one of these events is not reported complete when its turn raised an error or Claude ended it with an error result. Previously these events were ignored, or treated as external events when `INKBOX_EXTERNAL_EVENTS_ENABLED` was set.
 
 ## 0.2.34 (unreleased)
 
