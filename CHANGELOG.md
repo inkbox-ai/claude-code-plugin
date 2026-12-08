@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.35 (unreleased)
+
+- Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed`, and `computer.deleted` events, from a webhook subscription or as hosted deliveries. Each event runs a turn in one `computer:<computer_id>` session per computer, so repeat events for a computer share history and never enter a contact's session. The turn shows the event, computer id, state, failure category when present, and event time; its reply is not sent. A redelivered event runs once. A hosted delivery of one of these events is not reported complete when its turn raised an error or Claude ended it with an error result. Previously these events were ignored, or treated as external events when `INKBOX_EXTERNAL_EVENTS_ENABLED` was set.
+
 ## 0.2.34 (unreleased)
 
 - Report why a managed delivery's Claude turn failed when the model provider refused it: `DeliveryWork.failure` is `model_quota_exceeded` for credit, billing or quota refusals (including `insufficient_quota`), `model_auth_failed` for authentication or permission errors, and `model_unavailable` for rate limits, overload, and server errors that remain after Claude Code's own retries. Such a turn has ended, so `DeliveryWork.uncertain` stays false; any other failure still leaves the outcome unknown. A normal turn that ends with one of these errors now resolves its delivery work as failed instead of completed.
