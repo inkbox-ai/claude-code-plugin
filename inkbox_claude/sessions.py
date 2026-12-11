@@ -149,6 +149,7 @@ class _Turn:
     run_timeout: Optional[float] = None
     timed_out: bool = False
     failure: Optional[str] = None
+    refusal_reply: Optional[str] = None
     retry_wake: asyncio.Event = field(default_factory=asyncio.Event)
     whatsapp_send_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -1339,9 +1340,11 @@ class ContactSession:
                         elif isinstance(message, ResultMessage):
                             terminal_observed = True
                             if getattr(message, "is_error", False):
+                                error_text = " ".join(filter(None, (message.result, api_error_text)))
                                 turn.failure = managed_work.model_failure(
-                                    api_error, getattr(message, "api_error_status", None),
-                                    " ".join(filter(None, (message.result, api_error_text))))
+                                    api_error, getattr(message, "api_error_status", None), error_text)
+                                from inkbox.model_refusals import refusal_reply
+                                turn.refusal_reply = refusal_reply(error_text)
                             if turn.checkpoint is not None:
                                 completed = not message.is_error and message.subtype == "success"
                             final = message.result
@@ -1445,8 +1448,8 @@ class ContactSession:
             turn.failure = None
             self._current_channel_tool_delivery = True
         elif turn.failure:
-            # A refused turn sends one generic apology, never the provider's error text.
-            reply = MODEL_FAILURE_REPLY
+            # A refused turn never sends the provider's error text.
+            reply = turn.refusal_reply or MODEL_FAILURE_REPLY
         if turn.mode == "imessage" and self.cfg.imessage_threaded_replies:
             duplicate = any(owner is turn and text == reply and target == (turn.reply_meta or {}).get("imessage_reply_target")
                             for owner, text, target in self._imessage_tool_outputs)

@@ -21,6 +21,11 @@ def model_failure(error=None, status=None, text=None):
     if (error in {"rate_limit", "server_error"} or status == 429 or (status or 0) >= 500
             or "overloaded_error" in text or "rate_limit_error" in text):
         return "model_unavailable"
+    from inkbox.model_refusals import refusal_reason
+
+    reason = refusal_reason(text)
+    if reason:
+        return "model_auth_failed" if reason == "customer_model_key_rejected" else "model_quota_exceeded"
     return None
 
 

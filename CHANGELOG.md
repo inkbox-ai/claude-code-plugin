@@ -5,6 +5,8 @@
 - Add `INKBOX_INBOUND_TOOL_POLICY`. `ask` (the default) keeps sending permission requests to the sender. `auto` approves every tool on turns the gateway runs, including messages, calls, A2A tasks, and external or webhook events. Under `auto`, `AskUserQuestion` still goes to the sender when the turn has a conversation to reply in; otherwise it is declined at once with "No one is available to answer. Proceed with your best judgment." This lets external and webhook turns, which have no one to ask, run tools that need approval.
 - Add `INKBOX_EXTRA_MCP_SERVERS`, a JSON object of MCP server configs added to gateway sessions next to the Inkbox tools. Header values are passed through unchanged. Their tools ask for permission under `ask` and run under `auto`. An invalid value, or a server named `inkbox`, stops the gateway at startup with a configuration error.
 - Add `INKBOX_REMOTE_TOOLS_EXCLUDE`, a comma-separated list of remote Inkbox tool names to hide from Claude. Calls to them, including through a compatibility name or `inkbox_reply_current`, are refused.
+- When Inkbox refuses a turn's model call for an account reason (`included_credits_unavailable`, `included_credits_exhausted`, `spending_limit_reached`, `model_capacity_reserved` or `customer_model_key_rejected`), reply with the SDK's message for that reason instead of asking the sender to try again. Other refusals, such as rate limits and outages, still send the generic retry reply, and the provider's error text is never sent. A turn refused for one of these reasons is reported as `model_quota_exceeded`, or `model_auth_failed` for a rejected model key, even when the error carries no other recognizable code.
+- Require Inkbox SDK 0.7.54.
 
 ## 0.2.35 (unreleased)
 
