@@ -97,7 +97,7 @@ def _extra_mcp_servers_env() -> Dict[str, Dict[str, Any]]:
         if not isinstance(server, dict):
             raise ValueError(f"{name} entry {key!r} must be an object")
         kind = server.get("type", "stdio")
-        required = {"stdio": "command", "http": "url", "sse": "url"}.get(kind)
+        required = {"stdio": "command", "http": "url", "sse": "url"}.get(kind) if isinstance(kind, str) else None
         if required is None:
             raise ValueError(f"{name} entry {key!r} type must be one of: http, sse, stdio")
         if not isinstance(server.get(required), str) or not server[required].strip():

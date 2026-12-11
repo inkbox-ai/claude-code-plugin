@@ -146,6 +146,8 @@ def test_extra_mcp_servers(monkeypatch):
     '{"inkbox": {"type": "http", "url": "https://mcp.example.test"}}',
     '{"x": "https://mcp.example.test"}',
     '{"x": {"type": "ws", "url": "wss://mcp.example.test"}}',
+    '{"x": {"type": ["http"], "url": "https://mcp.example.test"}}',
+    '{"x": {"type": {"http": 1}, "url": "https://mcp.example.test"}}',
     '{"x": {"type": "http"}}',
     '{"x": {"type": "http", "url": "https://mcp.example.test", "headers": {"Authorization": 1}}}',
 ])
