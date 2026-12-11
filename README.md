@@ -162,12 +162,16 @@ Then, from your phone:
 
 ## How escalation works
 
-Claude Code never silently runs anything destructive. The bridge passes a `can_use_tool` callback to the Claude Agent SDK:
+By default, Claude Code never silently runs anything destructive. The bridge passes a `can_use_tool` callback to the Claude Agent SDK:
 
 - Read-only tools (`Read`, `Grep`, `Glob`, `WebFetch`, …) and the Inkbox messaging tools run without asking. Override with `INKBOX_AUTO_ALLOWED_TOOLS`.
 - Everything else (Bash, Write, Edit, …) blocks the agent mid-turn while the bridge texts you a one-line plain-language summary of what Claude wants to do. Your **next message answers the escalation** instead of starting a new turn — reply `1`/`yes`, `2`/`always` (session-scoped grant), or `3`/`no`.
 - `AskUserQuestion` polls are formatted as numbered options; reply with the number or free text.
 - No reply within `INKBOX_PERMISSION_TIMEOUT_S` (default 10 min) → the tool call is denied and Claude is told you didn't answer; it carries on as best it can.
+
+Set `INKBOX_INBOUND_TOOL_POLICY=auto` to approve every tool automatically on turns the gateway runs: messages, calls, A2A tasks, and external or webhook events. Nothing is sent for approval. `AskUserQuestion` polls still go to the sender when the turn has a conversation to reply in; otherwise Claude is told no one is available to answer and continues on its own judgment. The default, `ask`, is the behavior described above.
+
+To give gateway sessions tools from other MCP servers, set `INKBOX_EXTRA_MCP_SERVERS` to a JSON object of server configs in Claude Code's `mcpServers` format, for example `{"tracker": {"type": "http", "url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer ${TRACKER_TOKEN}"}}}`. Header values, including `${VAR}` references, are passed to Claude Code unchanged and are never logged. These tools are not auto-allowed: they ask under `ask` and run under `auto`. The name `inkbox` is reserved, and an invalid value stops the gateway at startup.
 
 ## Sessions
 
@@ -397,6 +401,9 @@ Companion context.
 | `INKBOX_BRIDGE_PORT` | no | `8767` | Local webhook server port. |
 | `INKBOX_PERMISSION_TIMEOUT_S` | no | `600` | Seconds to wait for a permission/poll reply. |
 | `INKBOX_AUTO_ALLOWED_TOOLS` | no | read-only set | Tools that never need a permission text. |
+| `INKBOX_INBOUND_TOOL_POLICY` | no | `ask` | `ask` sends permission requests to the sender; `auto` approves every tool on gateway turns (see [How escalation works](#how-escalation-works)). |
+| `INKBOX_EXTRA_MCP_SERVERS` | no | - | JSON object of extra MCP server configs for gateway sessions. |
+| `INKBOX_REMOTE_TOOLS_EXCLUDE` | no | - | Comma-separated remote Inkbox tool names to hide from Claude; calls to them are refused. |
 | `INKBOX_VOICE_STACK` | no | `inkbox_tts_stt` | `inkbox_voice_ai`, `openai_realtime`, or `inkbox_tts_stt`. |
 | `INKBOX_VOICE_AI_AUTHORITY_MODE` | no | `contact_scoped` | Local mirror used by doctor for the saved Voice AI authority. |
 | `INKBOX_VOICEMAIL_DETECTION` | no | `enabled` | Default outbound policy: `enabled` or `disabled`. |

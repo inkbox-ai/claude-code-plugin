@@ -1,3 +1,7 @@
+import json
+
+import pytest
+
 from inkbox_claude.config import VoiceStack, read_config, resolve_voice_stack
 
 
@@ -111,3 +115,49 @@ def test_voice_authority_and_voicemail_config(monkeypatch):
 
 def test_resolve_voice_stack_defaults_to_tts_stt():
     assert resolve_voice_stack(None) == (VoiceStack.INKBOX_TTS_STT, "")
+
+
+def test_inbound_tool_policy(monkeypatch):
+    monkeypatch.delenv("INKBOX_INBOUND_TOOL_POLICY", raising=False)
+    assert read_config().inbound_tool_policy == "ask"
+    monkeypatch.setenv("INKBOX_INBOUND_TOOL_POLICY", "AUTO")
+    assert read_config().inbound_tool_policy == "auto"
+    monkeypatch.setenv("INKBOX_INBOUND_TOOL_POLICY", "always")
+    with pytest.raises(ValueError, match="INKBOX_INBOUND_TOOL_POLICY"):
+        read_config()
+
+
+def test_extra_mcp_servers(monkeypatch):
+    monkeypatch.delenv("INKBOX_EXTRA_MCP_SERVERS", raising=False)
+    assert read_config().extra_mcp_servers == {}
+    servers = {
+        "remote": {"type": "http", "url": "https://mcp.example.test", "headers": {"Authorization": "Bearer ${TOKEN}"}},
+        "local": {"command": "example-mcp", "args": ["--stdio"]},
+    }
+    monkeypatch.setenv("INKBOX_EXTRA_MCP_SERVERS", json.dumps(servers))
+    cfg = read_config()
+    assert cfg.extra_mcp_servers == servers
+    assert "Bearer" not in repr(cfg)
+
+
+@pytest.mark.parametrize("raw", [
+    "not json",
+    "[]",
+    '{"inkbox": {"type": "http", "url": "https://mcp.example.test"}}',
+    '{"x": "https://mcp.example.test"}',
+    '{"x": {"type": "ws", "url": "wss://mcp.example.test"}}',
+    '{"x": {"type": "http"}}',
+    '{"x": {"type": "http", "url": "https://mcp.example.test", "headers": {"Authorization": 1}}}',
+])
+def test_invalid_extra_mcp_servers_fail_without_echoing_values(monkeypatch, raw):
+    monkeypatch.setenv("INKBOX_EXTRA_MCP_SERVERS", raw)
+    with pytest.raises(ValueError, match="INKBOX_EXTRA_MCP_SERVERS") as error:
+        read_config()
+    assert "example.test" not in str(error.value)
+
+
+def test_remote_tools_exclude(monkeypatch):
+    monkeypatch.delenv("INKBOX_REMOTE_TOOLS_EXCLUDE", raising=False)
+    assert read_config().remote_tools_exclude == frozenset()
+    monkeypatch.setenv("INKBOX_REMOTE_TOOLS_EXCLUDE", " inkbox_a, ,inkbox_b ")
+    assert read_config().remote_tools_exclude == {"inkbox_a", "inkbox_b"}

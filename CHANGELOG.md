@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.36 (unreleased)
+
+- Add `INKBOX_INBOUND_TOOL_POLICY`. `ask` (the default) keeps sending permission requests to the sender. `auto` approves every tool on turns the gateway runs, including messages, calls, A2A tasks, and external or webhook events. Under `auto`, `AskUserQuestion` still goes to the sender when the turn has a conversation to reply in; otherwise it is declined at once with "No one is available to answer. Proceed with your best judgment." This lets external and webhook turns, which have no one to ask, run tools that need approval.
+- Add `INKBOX_EXTRA_MCP_SERVERS`, a JSON object of MCP server configs added to gateway sessions next to the Inkbox tools. Header values are passed through unchanged. Their tools ask for permission under `ask` and run under `auto`. An invalid value, or a server named `inkbox`, stops the gateway at startup with a configuration error.
+- Add `INKBOX_REMOTE_TOOLS_EXCLUDE`, a comma-separated list of remote Inkbox tool names to hide from Claude. Calls to them, including through a compatibility name or `inkbox_reply_current`, are refused.
+
 ## 0.2.35 (unreleased)
 
 - Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed`, and `computer.deleted` events, from a webhook subscription or as hosted deliveries. Each event runs a turn in one `computer:<computer_id>` session per computer, so repeat events for a computer share history and never enter a contact's session. The turn shows the event, computer id, state, failure category when present, and event time; its reply is not sent. A redelivered event runs once. A hosted delivery of one of these events is not reported complete when its turn raised an error or Claude ended it with an error result. Previously these events were ignored, or treated as external events when `INKBOX_EXTERNAL_EVENTS_ENABLED` was set.

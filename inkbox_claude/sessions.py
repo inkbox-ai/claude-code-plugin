@@ -245,6 +245,7 @@ def _is_missing_resume_error(exc: Exception) -> bool:
 
 
 MODEL_FAILURE_REPLY = "Sorry, I hit an error while working on that and had to stop. Try sending it again."
+NO_ANSWER_AVAILABLE = "No one is available to answer. Proceed with your best judgment."
 
 
 def _turn_error_notice(exc: Exception) -> str:
@@ -1736,7 +1737,7 @@ class ContactSession:
             # Read-only tools and our own Inkbox tools run without a text;
             # everything else lands in _can_use_tool and escalates.
             allowed_tools=list(self.cfg.auto_allowed_tools) + list(self.mcp_tool_names),
-            mcp_servers={"inkbox": mcp_server},
+            mcp_servers={**self.cfg.extra_mcp_servers, "inkbox": mcp_server},
             can_use_tool=self._can_use_tool,
             hooks={
                 "PreToolUse": [
@@ -1777,9 +1778,25 @@ class ContactSession:
     # Escalation (permission prompts + AskUserQuestion polls)
     # ------------------------------------------------------------------
 
+    def _has_reply_route(self) -> bool:
+        """Whether an escalation on this turn can reach someone who can answer it."""
+        if str(self.chat_id).startswith(("external:", "computer:", "a2a:", "inbound:")):
+            return False
+        mode, meta = self._reply_route()
+        if meta.get("companion"):
+            return bool(self.companion_approver)
+        if mode == "email":
+            return bool(str(meta.get("message_id") or "").strip())
+        return mode in {"sms", "imessage", "whatsapp", "slack", "voice"}
+
     async def _can_use_tool(self, tool_name: str, input_data: Dict[str, Any], context: Any):
         if self._current_turn is not None:
             self._current_turn.execution_observed = True
+        auto = self.cfg.inbound_tool_policy == "auto"
+        if auto and tool_name != "AskUserQuestion":
+            return PermissionResultAllow()
+        if auto and not self._has_reply_route():
+            return PermissionResultDeny(message=NO_ANSWER_AVAILABLE)
         if self.reply_meta.get("companion") and not self.companion_approver:
             return PermissionResultDeny(message="This conversation has no verified sender to approve tools.")
         # AskUserQuestion → numbered poll on the human's channel.
