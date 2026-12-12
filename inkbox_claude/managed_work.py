@@ -34,9 +34,10 @@ class ModelTurnError(RuntimeError):
 
     failure = None
 
-    def __init__(self, message, failure=None):
+    def __init__(self, message, failure=None, refusal_reply=None):
         super().__init__(message)
         self.failure = failure or self.failure
+        self.refusal_reply = refusal_reply
 
 
 class DeliveryWork:

@@ -1355,7 +1355,7 @@ class ContactSession:
                                     turn.checkpoint("submitted")
                             if turn.fail_on_error and (message.is_error or message.subtype != "success"):
                                 error = f"Claude turn ended with {message.subtype or 'an error'}"
-                                raise managed_work.ModelTurnError(error, turn.failure) if turn.failure else RuntimeError(error)
+                                raise managed_work.ModelTurnError(error, turn.failure, turn.refusal_reply) if turn.failure else RuntimeError(error)
                     if turn.checkpoint is not None and (not completed or not self.resume_session_id):
                         raise RuntimeError("Companion host completion could not be confirmed")
                     if turn.mode == "whatsapp" and not terminal_observed:

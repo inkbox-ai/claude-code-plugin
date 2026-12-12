@@ -15,6 +15,10 @@ dependencies = [
 [project.scripts]
 inkbox-claude = "inkbox_claude.cli:main"
 
+[tool.uv.sources]
+# Replaced by the published inkbox 0.7.54 before release.
+inkbox = { git = "https://github.com/inkbox-ai/inkbox", rev = "79409bb0b02970aa1fde26552122d41b618255d8", subdirectory = "sdk/python" }
+
 [tool.setuptools.packages.find]
 include = ["inkbox_claude*"]
 

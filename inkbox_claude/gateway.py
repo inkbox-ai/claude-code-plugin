@@ -4865,7 +4865,7 @@ class InkboxGateway:
             if state in A2A_STOPPED_STATES:
                 self._write_a2a_registry(registry_key, data, "finalized")
             raise
-        except Exception:
+        except Exception as error:
             logger.exception("[bridge] A2A turn failed: %s", task_id)
             # A shutdown can kill the Claude child first; leave the task to replay.
             if context["reply_intent_committed"] or self._closing:
@@ -4885,7 +4885,8 @@ class InkboxGateway:
                             self._identity.a2a_reply,
                             task_id,
                             intent="fail",
-                            text="The agent could not finish this task.",
+                            text=getattr(error, "refusal_reply", None)
+                            or "The agent could not finish this task.",
                         )
                     self._write_a2a_registry(registry_key, data, "finalized")
                     return

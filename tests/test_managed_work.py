@@ -315,6 +315,7 @@ REFUSAL_REASONS = {
     "spending_limit_reached": (402, "payment_required", "payment required", "model_quota_exceeded"),
     "model_capacity_reserved": (None, "capacity_reserved", "model capacity reserved", "model_quota_exceeded"),
     "customer_model_key_rejected": (None, "model_key_invalid", "model key invalid", "model_auth_failed"),
+    "customer_credits_exhausted": (402, "payment_required", "payment required", "model_quota_exceeded"),
 }
 
 

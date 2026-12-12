@@ -2153,3 +2153,46 @@ def test_a2a_webhook_before_ingest_returns_retryable_when_closing(tmp_path):
         "retryable": True,
     }
     assert not gateway._a2a_registry_path.exists()
+
+
+def _refused_a2a_task(tmp_path, monkeypatch, reason):
+    from unittest.mock import AsyncMock
+
+    from tests.test_managed_work import _Host, _provider_error
+    from tests.test_sessions import make_session
+
+    async def inline(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(gateway_mod.asyncio, "to_thread", inline)
+    gateway = _gateway(tmp_path)
+    session = make_session([])
+    text = f'API Error: 402 {{"error":{{"code":"payment_required","reason":"{reason}","message":"payment required: {reason}"}}}}'
+    session._ensure_client = AsyncMock(return_value=_Host(_provider_error("unknown", 402, text)))
+    session.close = AsyncMock()
+    gateway.sessions = types.SimpleNamespace(get=lambda _key, system_prompt_extra="": session)
+
+    async def scenario():
+        await gateway._on_a2a_event(_event())
+        await asyncio.gather(*gateway._a2a_jobs["task-1"])
+
+    asyncio.run(scenario())
+    return gateway.replies[-1]
+
+
+@pytest.mark.parametrize("reason", [
+    "included_credits_unavailable", "included_credits_exhausted", "spending_limit_reached",
+    "model_capacity_reserved", "customer_model_key_rejected", "customer_credits_exhausted",
+])
+def test_refused_a2a_task_fails_with_the_refusal_reply(tmp_path, monkeypatch, reason):
+    from inkbox.model_refusals import MODEL_REFUSAL_REPLIES
+
+    assert _refused_a2a_task(tmp_path, monkeypatch, reason) == (
+        "task-1", {"intent": "fail", "text": MODEL_REFUSAL_REPLIES[reason]},
+    )
+
+
+def test_refused_a2a_task_without_a_known_reason_keeps_the_generic_reason(tmp_path, monkeypatch):
+    assert _refused_a2a_task(tmp_path, monkeypatch, "some_new_reason") == (
+        "task-1", {"intent": "fail", "text": "The agent could not finish this task."},
+    )
