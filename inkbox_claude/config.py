@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import os
 import inspect
 from dataclasses import dataclass, field
@@ -78,6 +79,37 @@ def _csv_env(name: str) -> List[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _extra_mcp_servers_env() -> Dict[str, Dict[str, Any]]:
+    """Parse INKBOX_EXTRA_MCP_SERVERS; errors never echo values, which may carry credentials."""
+    name = "INKBOX_EXTRA_MCP_SERVERS"
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return {}
+    try:
+        servers = json.loads(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a JSON object of MCP server configs") from None
+    if not isinstance(servers, dict):
+        raise ValueError(f"{name} must be a JSON object of MCP server configs")
+    for key, server in servers.items():
+        if not key.strip() or key == "inkbox":
+            raise ValueError(f"{name} server names must be non-empty and not 'inkbox'")
+        if not isinstance(server, dict):
+            raise ValueError(f"{name} entry {key!r} must be an object")
+        kind = server.get("type", "stdio")
+        required = {"stdio": "command", "http": "url", "sse": "url"}.get(kind) if isinstance(kind, str) else None
+        if required is None:
+            raise ValueError(f"{name} entry {key!r} type must be one of: http, sse, stdio")
+        if not isinstance(server.get(required), str) or not server[required].strip():
+            raise ValueError(f"{name} entry {key!r} needs a {required!r} string")
+        if "headers" in server and not (
+            isinstance(server["headers"], dict)
+            and all(isinstance(value, str) for value in server["headers"].values())
+        ):
+            raise ValueError(f"{name} entry {key!r} headers must map names to strings")
+    return servers
+
+
 @dataclass
 class BridgeConfig:
     api_key: str = ""
@@ -112,6 +144,10 @@ class BridgeConfig:
     claude_model: str = ""
     permission_timeout_s: float = 600.0
     auto_allowed_tools: List[str] = field(default_factory=lambda: list(DEFAULT_AUTO_ALLOWED_TOOLS))
+    # "auto" allows every tool on gateway turns; "ask" escalates to the sender.
+    inbound_tool_policy: str = "ask"
+    extra_mcp_servers: Dict[str, Dict[str, Any]] = field(default_factory=dict, repr=False)
+    remote_tools_exclude: frozenset = frozenset()
     voice_stack: VoiceStack = VoiceStack.INKBOX_TTS_STT
     voice_stack_invalid_value: str = ""
     voice_ai_authority_mode: str = "contact_scoped"
@@ -221,6 +257,9 @@ def read_config(extra: Dict[str, Any] | None = None) -> BridgeConfig:
         claude_model=str(os.getenv("CLAUDE_MODEL") or extra.get("claude_model") or "").strip(),
         permission_timeout_s=float(os.getenv("INKBOX_PERMISSION_TIMEOUT_S") or 600.0),
         auto_allowed_tools=_csv_env("INKBOX_AUTO_ALLOWED_TOOLS") or list(DEFAULT_AUTO_ALLOWED_TOOLS),
+        inbound_tool_policy=_mode_env("INKBOX_INBOUND_TOOL_POLICY", "ask", {"ask", "auto"}),
+        extra_mcp_servers=_extra_mcp_servers_env(),
+        remote_tools_exclude=frozenset(_csv_env("INKBOX_REMOTE_TOOLS_EXCLUDE")),
         a2a_progress_interval_seconds=float(
             os.getenv("INKBOX_A2A_PROGRESS_INTERVAL_SECONDS")
             or DEFAULT_A2A_PROGRESS_INTERVAL_SECONDS

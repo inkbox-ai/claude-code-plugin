@@ -45,7 +45,8 @@ def test_native_http_preserves_call_identity_and_approval(
             _client_generation=0,
         )
         owner = McpBridge(
-            create_sdk_mcp_server("inkbox", tools=[]), None, None, session
+            create_sdk_mcp_server("inkbox", tools=[]), None,
+            SimpleNamespace(remote_tools_exclude=frozenset()), session,
         )
         calls, hooks, approvals = [], [], []
 

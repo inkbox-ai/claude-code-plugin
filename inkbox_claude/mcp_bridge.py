@@ -196,7 +196,8 @@ class McpBridge:
             identity=str(identity.id),
             journal_path=self.root / "catalog.sqlite",
         )
-        catalog = await remote.refresh()
+        excluded = self.cfg.remote_tools_exclude
+        catalog = [tool for tool in await remote.refresh() if tool["name"] not in excluded]
         names = {tool["name"] for tool in catalog}
         if terminal_reply.NAME in names:
             raise RemoteToolError("A remote tool conflicts with a local delivery tool")
@@ -217,7 +218,7 @@ class McpBridge:
             retained.append(tool)
         helpers = (
             [terminal_reply.DESCRIPTOR]
-            if names & {"inkbox_email_reply", "inkbox_text_send"}
+            if names & set(terminal_reply.TOOLS.values())
             else []
         )
         self.tools = catalog + retained + helpers
@@ -230,6 +231,8 @@ class McpBridge:
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise TypeError("Invalid tool arguments")
+        if self.remote is not None and COMPATIBILITY_NAMES.get(name, name) in self.cfg.remote_tools_exclude:
+            raise RemoteToolError("This tool is not available")
         if self.remote is not None and (
             name in self.remote_names
             or name in COMPATIBILITY_NAMES
@@ -255,6 +258,8 @@ class McpBridge:
             if name == terminal_reply.NAME:
                 diagnostics["stage"] = "terminal_reply"
                 turn = self.session._current_turn
+                if terminal_reply.TOOLS.get(turn.mode) in self.cfg.remote_tools_exclude:
+                    raise RemoteToolError("This tool is not available")
                 journal = self.root / (
                     "reply-"
                     + hashlib.sha256(self.session.chat_id.encode()).hexdigest()
