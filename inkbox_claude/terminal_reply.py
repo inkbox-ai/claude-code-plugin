@@ -10,6 +10,7 @@ import logging
 from inkbox.remote_mcp import RemoteToolError
 
 NAME = "inkbox_reply_current"
+TOOLS = {"email": "inkbox_email_reply", "sms": "inkbox_text_send"}
 DESCRIPTOR = {
     "name": NAME,
     "description": "Send the final text reply to this turn's original conversation. The destination comes from the incoming message. Use ordinary send tools for progress or unrelated messages. Reuse the same text when reconciling an uncertain reply.",
@@ -141,7 +142,7 @@ async def send(
             "body_text": text,
             "idempotency_key": operation,
         }
-        tool = "inkbox_email_reply"
+        tool = TOOLS["email"]
     else:
         from .prompts import strip_markdown
 
@@ -162,7 +163,7 @@ async def send(
             "text": strip_markdown(text),
             "idempotency_key": operation,
         }
-        tool = "inkbox_text_send"
+        tool = TOOLS["sms"]
     digest = hashlib.sha256(
         json.dumps([tool, payload], sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

@@ -307,3 +307,41 @@ def test_refusal_without_a_reply_sends_the_generic_apology_not_the_provider_text
     state, sent = _settle_with_receipt(tmp_path, REFUSAL, None)
     assert state == (False, "model_unavailable", False)
     assert sent == [MODEL_FAILURE_REPLY]
+
+
+REFUSAL_REASONS = {
+    "included_credits_unavailable": (402, "payment_required", "payment required", "model_quota_exceeded"),
+    "included_credits_exhausted": (402, "payment_required", "payment required", "model_quota_exceeded"),
+    "spending_limit_reached": (402, "payment_required", "payment required", "model_quota_exceeded"),
+    "model_capacity_reserved": (None, "capacity_reserved", "model capacity reserved", "model_quota_exceeded"),
+    "customer_model_key_rejected": (None, "model_key_invalid", "model key invalid", "model_auth_failed"),
+    "customer_credits_exhausted": (402, "payment_required", "payment required", "model_quota_exceeded"),
+}
+
+
+@pytest.mark.parametrize("reason", sorted(REFUSAL_REASONS))
+def test_account_refusal_sends_the_sdk_reply(tmp_path, reason):
+    from inkbox.model_refusals import MODEL_REFUSAL_REPLIES
+
+    status, code, label, failure = REFUSAL_REASONS[reason]
+    text = (f'API Error: {status or 400} {{"error":{{"code":"{code}","reason":"{reason}",'
+            f'"message":"{label}: {reason}","request_id":"req-synthetic"}}}}')
+    state, sent = _settle_with_receipt(tmp_path, _provider_error("unknown", status, text), None)
+    assert state == (False, failure, False)
+    assert sent == [MODEL_REFUSAL_REPLIES[reason]]
+
+
+@pytest.mark.parametrize(("messages", "failure"), [
+    (_provider_error("rate_limit", 429, 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}'),
+     "model_unavailable"),
+    (_provider_error("unknown", 529, 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'),
+     "model_unavailable"),
+    (_provider_error("unknown", 402, 'API Error: 402 {"error":{"code":"payment_required","reason":"some_new_reason"}}'),
+     "model_quota_exceeded"),
+])
+def test_other_refusals_send_the_generic_reply_without_provider_text(tmp_path, messages, failure):
+    from inkbox_claude.sessions import MODEL_FAILURE_REPLY
+
+    state, sent = _settle_with_receipt(tmp_path, messages, None)
+    assert state == (False, failure, False)
+    assert sent == [MODEL_FAILURE_REPLY]

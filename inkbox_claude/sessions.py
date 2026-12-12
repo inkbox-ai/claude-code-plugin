@@ -149,6 +149,7 @@ class _Turn:
     run_timeout: Optional[float] = None
     timed_out: bool = False
     failure: Optional[str] = None
+    refusal_reply: Optional[str] = None
     retry_wake: asyncio.Event = field(default_factory=asyncio.Event)
     whatsapp_send_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -245,6 +246,7 @@ def _is_missing_resume_error(exc: Exception) -> bool:
 
 
 MODEL_FAILURE_REPLY = "Sorry, I hit an error while working on that and had to stop. Try sending it again."
+NO_ANSWER_AVAILABLE = "No one is available to answer. Proceed with your best judgment."
 
 
 def _turn_error_notice(exc: Exception) -> str:
@@ -1338,9 +1340,11 @@ class ContactSession:
                         elif isinstance(message, ResultMessage):
                             terminal_observed = True
                             if getattr(message, "is_error", False):
+                                error_text = " ".join(filter(None, (message.result, api_error_text)))
                                 turn.failure = managed_work.model_failure(
-                                    api_error, getattr(message, "api_error_status", None),
-                                    " ".join(filter(None, (message.result, api_error_text))))
+                                    api_error, getattr(message, "api_error_status", None), error_text)
+                                from inkbox.model_refusals import refusal_reply
+                                turn.refusal_reply = refusal_reply(error_text)
                             if turn.checkpoint is not None:
                                 completed = not message.is_error and message.subtype == "success"
                             final = message.result
@@ -1351,7 +1355,7 @@ class ContactSession:
                                     turn.checkpoint("submitted")
                             if turn.fail_on_error and (message.is_error or message.subtype != "success"):
                                 error = f"Claude turn ended with {message.subtype or 'an error'}"
-                                raise managed_work.ModelTurnError(error, turn.failure) if turn.failure else RuntimeError(error)
+                                raise managed_work.ModelTurnError(error, turn.failure, turn.refusal_reply) if turn.failure else RuntimeError(error)
                     if turn.checkpoint is not None and (not completed or not self.resume_session_id):
                         raise RuntimeError("Companion host completion could not be confirmed")
                     if turn.mode == "whatsapp" and not terminal_observed:
@@ -1444,8 +1448,8 @@ class ContactSession:
             turn.failure = None
             self._current_channel_tool_delivery = True
         elif turn.failure:
-            # A refused turn sends one generic apology, never the provider's error text.
-            reply = MODEL_FAILURE_REPLY
+            # A refused turn never sends the provider's error text.
+            reply = turn.refusal_reply or MODEL_FAILURE_REPLY
         if turn.mode == "imessage" and self.cfg.imessage_threaded_replies:
             duplicate = any(owner is turn and text == reply and target == (turn.reply_meta or {}).get("imessage_reply_target")
                             for owner, text, target in self._imessage_tool_outputs)
@@ -1736,7 +1740,7 @@ class ContactSession:
             # Read-only tools and our own Inkbox tools run without a text;
             # everything else lands in _can_use_tool and escalates.
             allowed_tools=list(self.cfg.auto_allowed_tools) + list(self.mcp_tool_names),
-            mcp_servers={"inkbox": mcp_server},
+            mcp_servers={**self.cfg.extra_mcp_servers, "inkbox": mcp_server},
             can_use_tool=self._can_use_tool,
             hooks={
                 "PreToolUse": [
@@ -1777,9 +1781,25 @@ class ContactSession:
     # Escalation (permission prompts + AskUserQuestion polls)
     # ------------------------------------------------------------------
 
+    def _has_reply_route(self) -> bool:
+        """Whether an escalation on this turn can reach someone who can answer it."""
+        if str(self.chat_id).startswith(("external:", "computer:", "a2a:", "inbound:")):
+            return False
+        mode, meta = self._reply_route()
+        if meta.get("companion"):
+            return bool(self.companion_approver)
+        if mode == "email":
+            return bool(str(meta.get("message_id") or "").strip())
+        return mode in {"sms", "imessage", "whatsapp", "slack", "voice"}
+
     async def _can_use_tool(self, tool_name: str, input_data: Dict[str, Any], context: Any):
         if self._current_turn is not None:
             self._current_turn.execution_observed = True
+        auto = self.cfg.inbound_tool_policy == "auto"
+        if auto and tool_name != "AskUserQuestion":
+            return PermissionResultAllow()
+        if auto and not self._has_reply_route():
+            return PermissionResultDeny(message=NO_ANSWER_AVAILABLE)
         if self.reply_meta.get("companion") and not self.companion_approver:
             return PermissionResultDeny(message="This conversation has no verified sender to approve tools.")
         # AskUserQuestion → numbered poll on the human's channel.

@@ -1,19 +1,23 @@
 [project]
 name = "claude-code-plugin"
-version = "0.2.35"
+version = "0.2.36"
 description = "Inkbox bridge for Claude Code — talk to your coding agent over email, Slack, SMS, iMessage, WhatsApp, and voice"
 requires-python = ">=3.11"
 dependencies = [
   "aiohttp>=3.9",
   "psutil>=5.9,<8",
   "audioop-lts>=0.2.1; python_version >= '3.13'",
-  "inkbox>=0.7.44,<1.0.0",
+  "inkbox>=0.7.54,<1.0.0",
   "claude-agent-sdk==0.2.158",
   "segno>=1.5",  # terminal QR codes for the iMessage connect step
 ]
 
 [project.scripts]
 inkbox-claude = "inkbox_claude.cli:main"
+
+[tool.uv.sources]
+# Replaced by the published inkbox 0.7.54 before release.
+inkbox = { git = "https://github.com/inkbox-ai/inkbox", rev = "79409bb0b02970aa1fde26552122d41b618255d8", subdirectory = "sdk/python" }
 
 [tool.setuptools.packages.find]
 include = ["inkbox_claude*"]

@@ -30,7 +30,7 @@ def bridge(tmp_path, monkeypatch):
         get_identity=lambda name: SimpleNamespace(id="identity-example"),
         _base_url="https://inkbox.ai",
     )
-    config = SimpleNamespace(api_key="synthetic", identity="example")
+    config = SimpleNamespace(api_key="synthetic", identity="example", remote_tools_exclude=frozenset())
     return McpBridge(
         create_sdk_mcp_server("inkbox", tools=[example]), client, config, session
     )
@@ -364,3 +364,70 @@ def test_claimed_bridge_discovers_and_executes_local_vault_tools(monkeypatch, tm
         asyncio.run(run())
     finally:
         client.close()
+
+
+def test_excluded_remote_tools_are_hidden_and_refused(tmp_path, monkeypatch):
+    async def run():
+        owner = bridge(tmp_path, monkeypatch)
+        owner.cfg.remote_tools_exclude = frozenset(
+            {"remote_hidden", "inkbox_contacts_list", "inkbox_text_send"}
+        )
+
+        class Remote:
+            def __init__(self, **kwargs):
+                pass
+
+            async def refresh(self):
+                return [
+                    {"name": name, "inputSchema": {"type": "object"}}
+                    for name in (
+                        "remote_example", "remote_hidden", "inkbox_contacts_list",
+                        "inkbox_email_reply", "inkbox_text_send",
+                    )
+                ]
+
+            async def call(self, *args, **kwargs):
+                pytest.fail("An excluded tool must not reach the transport")
+
+        monkeypatch.setattr("inkbox_claude.mcp_bridge.RemoteMcp", Remote)
+        names = {tool["name"] for tool in await owner.catalog()}
+        assert {"remote_example", "inkbox_email_reply", "inkbox_reply_current"} <= names
+        assert not names & owner.cfg.remote_tools_exclude
+        assert "inkbox_lookup_contact" not in names
+        assert owner.remote_names == {"remote_example", "inkbox_email_reply"}
+        for name in ("remote_hidden", "inkbox_lookup_contact"):
+            with pytest.raises(RemoteToolError, match="not available"):
+                await owner.call({"name": name, "arguments": {}})
+        owner.session.mode = "sms"
+        owner.session._current_turn = SimpleNamespace(mode="sms", reply_meta={})
+        owner.session.chat_id = "contact-1"
+        owner.bind(
+            {"session_id": "s", "prompt_id": "p", "tool_name": "mcp__inkbox__inkbox_reply_current"},
+            "toolu_reply",
+        )
+        with pytest.raises(RemoteToolError, match="not available"):
+            await owner.call({
+                "name": "inkbox_reply_current",
+                "arguments": {"text": "hi"},
+                "_meta": {"claudecode/toolUseId": "toolu_reply"},
+            })
+
+    asyncio.run(run())
+
+
+def test_empty_exclusion_keeps_full_remote_catalog(tmp_path, monkeypatch):
+    async def run():
+        owner = bridge(tmp_path, monkeypatch)
+
+        class Remote:
+            def __init__(self, **kwargs):
+                pass
+
+            async def refresh(self):
+                return [{"name": "remote_example", "inputSchema": {"type": "object"}}]
+
+        monkeypatch.setattr("inkbox_claude.mcp_bridge.RemoteMcp", Remote)
+        await owner.catalog()
+        assert owner.remote_names == {"remote_example"}
+
+    asyncio.run(run())
