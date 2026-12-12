@@ -7,6 +7,7 @@
 - Add `INKBOX_REMOTE_TOOLS_EXCLUDE`, a comma-separated list of remote Inkbox tool names to hide from Claude. Calls to them, including through a compatibility name or `inkbox_reply_current`, are refused.
 - When Inkbox refuses a turn's model call for an account reason (`included_credits_unavailable`, `included_credits_exhausted`, `spending_limit_reached`, `model_capacity_reserved` or `customer_model_key_rejected`), reply with the SDK's message for that reason instead of asking the sender to try again. Other refusals, such as rate limits and outages, still send the generic retry reply, and the provider's error text is never sent. A turn refused for one of these reasons is reported as `model_quota_exceeded`, or `model_auth_failed` for a rejected model key, even when the error carries no other recognizable code.
 - Require Inkbox SDK 0.7.54.
+- Fixed: inbound calls now honor `INKBOX_ALLOWED_USERS`. When an allowlist is set and `INKBOX_ALLOW_ALL_USERS` is off, a call from a number not on the list, or from an unknown number, is declined before the call connects, and an Inkbox-hosted call from such a number runs no after-call work. Calls the agent places, and setups with an empty allowlist or `INKBOX_ALLOW_ALL_USERS` on, are unchanged. Thanks to Jay Joshi for the report that led to this fix.
 
 ## 0.2.35 (unreleased)
 
