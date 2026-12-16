@@ -490,7 +490,9 @@ def test_external_turn_bounds_untrusted_text():
     assert "t" * 201 not in prompt.split("Raw event payload:")[0]
 
 
-def test_on_external_event_runs_capture_turn_in_per_event_session():
+def test_on_external_event_runs_capture_turn_in_per_event_session(caplog):
+    caplog.set_level("INFO", logger="inkbox_claude.webhook_telemetry")
+
     class _FakeSession:
         def __init__(self):
             self.consults = []
@@ -521,6 +523,9 @@ def test_on_external_event_runs_capture_turn_in_per_event_session():
 
     resp = asyncio.run(main())
     assert resp.status == 200
+    [summary] = [json.loads(m) for m in caplog.messages if "claude_webhook_turn" in m]
+    assert summary["kind"] == "external"
+    assert "event_id" not in summary
     # Fresh per-event session; the directive rides on its system prompt.
     directive = gateway_mod.EXTERNAL_EVENT_DIRECTIVE.format(sender="inkbox")
     assert gw.sessions.requested == [("external:ci:rid", directive)]

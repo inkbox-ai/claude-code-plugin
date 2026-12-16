@@ -260,6 +260,24 @@ is retried with backoff (at most an hour apart) while the bridge runs and again 
 every start, without running the script again, until it is recorded or rejected. An
 agent turn interrupted by a restart is reported rather than repeated.
 
+### Diagnosing webhook turns
+
+The `inkbox_claude.webhook_telemetry` logger emits one INFO JSON record named
+`claude_webhook_turn` per inbound or external webhook agent turn. For an inbound
+source, use its `inbev_<uuid>` event ID to find the record. The summary omits
+payloads, replies, tool names, arguments, output and exception text.
+
+Check `status` for a timeout, cancellation or exception. A returned call can
+still have an SDK error. Check `outcome` and the individual counters for mixed
+results. For example, `shell_successes: 1` and `permission_denied: true` means
+Bash returned a successful result and a permission request was denied during
+the same turn. A tool request without a matching result stays unconfirmed.
+A successful tool result alone cannot establish email delivery.
+
+Only an explicit SDK refusal stop reason sets `refused`. A prose refusal without
+that signal counts as `text_only` when no tools ran. Turns may legitimately take
+no action. These observations never trigger retries or change delivery status.
+
 ## Computer events
 
 `computer.*` events (created, started, stopped, paused, resumed, failed, deleted) run one

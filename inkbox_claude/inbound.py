@@ -19,6 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .webhook_telemetry import webhook_turn
+
 logger = logging.getLogger(__name__)
 
 INBOUND_RECEIVED = "inbound.received"
@@ -467,8 +469,8 @@ class InboundRunner:
             files = None
         prompt = inbound_prompt(data, raw, files, script=script)
         session = self.gateway.sessions.get(f"inbound:{_source_id(data)}")
-        reply = await session.run_consult(prompt, fail_on_error=True, run_timeout=TURN_TIMEOUT_SECONDS)
-        logger.info("[inbound] agent turn done: %s reply=%r", event_id, (reply or "")[:300])
+        with webhook_turn("inbound", event_id) as turn:
+            await session.run_consult(prompt, fail_on_error=True, run_timeout=TURN_TIMEOUT_SECONDS, webhook=turn)
 
     async def _report(self, delivery_id: str, job: dict[str, Any]) -> None:
         data, attempts = job["data"], job["attempts"]

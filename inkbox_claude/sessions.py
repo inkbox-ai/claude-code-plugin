@@ -28,6 +28,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 try:
     from . import managed_work
+    from .webhook_telemetry import WebhookTurn
     from .delivery_policy import sms_tool_failure_kind
     from .hosted_sms_guard import (
         reserve_hosted_sms_attempt,
@@ -35,6 +36,7 @@ try:
     )
 except ImportError:  # pragma: no cover - direct local import/test fallback
     import managed_work
+    from webhook_telemetry import WebhookTurn
     from delivery_policy import sms_tool_failure_kind
     from hosted_sms_guard import (
         reserve_hosted_sms_attempt,
@@ -147,6 +149,7 @@ class _Turn:
     cancelled: bool = False
     fail_on_error: bool = False
     run_timeout: Optional[float] = None
+    webhook: Optional[WebhookTurn] = None
     timed_out: bool = False
     failure: Optional[str] = None
     refusal_reply: Optional[str] = None
@@ -1324,6 +1327,8 @@ class ContactSession:
                             turn.execution_observed = True
                         if generation != self._client_generation:
                             raise RuntimeError("The host turn was superseded")
+                        if turn.webhook is not None:
+                            turn.webhook.observe(message)
                         if isinstance(message, AssistantMessage):
                             if getattr(message, "error", None):
                                 api_error = message.error
@@ -1584,6 +1589,7 @@ class ContactSession:
         reply_meta: Optional[Dict[str, Any]] = None,
         fail_on_error: bool = False,
         run_timeout: Optional[float] = None,
+        webhook: Optional[WebhookTurn] = None,
     ) -> str:
         """Run one Claude Code turn and RETURN its text (don't send it).
 
@@ -1610,7 +1616,7 @@ class ContactSession:
         turn = _Turn(text=query, future=future, a2a_context=a2a_context,
                      mode=mode or self._reply_route()[0],
                      reply_meta=deepcopy(reply_meta if reply_meta is not None else self._reply_route()[1]),
-                     fail_on_error=fail_on_error, run_timeout=run_timeout)
+                     fail_on_error=fail_on_error, run_timeout=run_timeout, webhook=webhook)
         await self._queue.put(turn)
         if self._worker is None or self._worker.done():
             self._worker = asyncio.create_task(self._drain())
@@ -1793,8 +1799,15 @@ class ContactSession:
         return mode in {"sms", "imessage", "whatsapp", "slack", "voice"}
 
     async def _can_use_tool(self, tool_name: str, input_data: Dict[str, Any], context: Any):
-        if self._current_turn is not None:
-            self._current_turn.execution_observed = True
+        turn = self._current_turn
+        if turn is not None:
+            turn.execution_observed = True
+        decision = await self._tool_decision(tool_name, input_data, context)
+        if turn is not None and turn.webhook is not None and isinstance(decision, PermissionResultDeny):
+            turn.webhook.permission_denied = True
+        return decision
+
+    async def _tool_decision(self, tool_name: str, input_data: Dict[str, Any], context: Any):
         auto = self.cfg.inbound_tool_policy == "auto"
         if auto and tool_name != "AskUserQuestion":
             return PermissionResultAllow()

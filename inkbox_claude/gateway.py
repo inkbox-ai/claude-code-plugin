@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from . import managed_work
 from .voice_notes import FINISHED, transcription_unsupported as _transcription_subscription_unsupported
+from .webhook_telemetry import webhook_turn
 from .inbound import INBOUND_RECEIVED, InboundFull, InboundRunner
 
 import asyncio
@@ -4985,13 +4986,11 @@ class InkboxGateway:
             # The directive rides on the session's system prompt (per-event
             # session, so it can never leak into a human conversation).
             session = self.sessions.get(chat_id, system_prompt_extra=directive)
-            reply = await session.run_consult(prompt, fail_on_error=strict)
-            # The reply text isn't delivered anywhere — log it so a run where
-            # the agent talked instead of acting is diagnosable.
-            logger.info(
-                "[bridge] external-event turn done: %s reply=%r",
-                chat_id, (reply or "")[:300],
-            )
+            if chat_id.startswith("external:"):
+                with webhook_turn("external") as turn:
+                    await session.run_consult(prompt, fail_on_error=strict, webhook=turn)
+            else:
+                await session.run_consult(prompt, fail_on_error=strict)
         except Exception:
             logger.exception("[bridge] external-event turn failed: %s", chat_id)
             # A strict turn's failure must reach its hosted delivery instead of settling it as completed.

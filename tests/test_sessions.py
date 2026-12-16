@@ -1255,3 +1255,40 @@ def test_drain_skips_a_consult_whose_caller_gave_up():
         assert queries == ["first"]
 
     asyncio.run(scenario())
+
+
+def test_webhook_observations_follow_one_queued_turn(monkeypatch):
+    from claude_agent_sdk import AssistantMessage, ResultMessage, ToolUseBlock, UserMessage, ToolResultBlock
+    from inkbox_claude.webhook_telemetry import WebhookTurn
+
+    async def scenario():
+        session = make_session([])
+        session.cfg.inbound_tool_policy = "auto"
+
+        class Client:
+            async def query(self, query):
+                self.query_text = query
+
+            async def receive_response(self):
+                if self.query_text == "first":
+                    yield AssistantMessage([ToolUseBlock("1", "Bash", {})], "model")
+                    yield UserMessage([ToolResultBlock("1", "output")])
+                    await session._can_use_tool("AskUserQuestion", {}, None)
+                yield ResultMessage("success", 1, 1, False, 1, "session", result="reply")
+
+        client = Client()
+
+        async def connect():
+            return client
+
+        monkeypatch.setattr(session, "_ensure_client", connect)
+        first, second = WebhookTurn(), WebhookTurn()
+        replies = await asyncio.gather(session.run_consult("first", webhook=first),
+                                       session.run_consult("second", webhook=second))
+        assert replies == ["reply", "reply"]
+        assert first.outcome() == "permission_denied"
+        assert first.tool_requests == first.tool_successes == first.shell_successes == 1
+        assert second.outcome() == "text_only"
+        assert second.tool_requests == second.tool_successes == 0
+
+    asyncio.run(scenario())
