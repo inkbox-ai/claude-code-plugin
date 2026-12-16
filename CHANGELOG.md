@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.38 (unreleased)
+
+- Update the signed external event test to verify the structured turn summary. Webhook behavior is unchanged.
+
 ## 0.2.37 (unreleased)
 
 - Log a structured `claude_webhook_turn` summary for inbound and external webhook turns. The summary replaces the reply preview and distinguishes text-only turns, explicit refusals, denied permissions, tool errors and confirmed tool results. Delivery and retry behavior are unchanged.
