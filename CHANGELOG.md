@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.37 (unreleased)
+
+- Log a structured `claude_webhook_turn` summary for inbound and external webhook turns. The summary replaces the reply preview and distinguishes text-only turns, explicit refusals, denied permissions, tool errors and confirmed tool results. Delivery and retry behavior are unchanged.
+
 ## 0.2.36 (unreleased)
 
 - Add `INKBOX_INBOUND_TOOL_POLICY`. `ask` (the default) keeps sending permission requests to the sender. `auto` approves every tool on turns the gateway runs, including messages, calls, A2A tasks, and external or webhook events. Under `auto`, `AskUserQuestion` still goes to the sender when the turn has a conversation to reply in; otherwise it is declined at once with "No one is available to answer. Proceed with your best judgment." This lets external and webhook turns, which have no one to ask, run tools that need approval.

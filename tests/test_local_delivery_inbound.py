@@ -675,7 +675,9 @@ def test_agent_turn_is_bounded_and_strict_and_a_timeout_is_reported():
     gw = _gateway()
     gw.sessions.fail = TimeoutError("turn did not finish")
     _run(gw, _data())
-    assert gw.sessions.kwargs == [{"fail_on_error": True, "run_timeout": inbound.TURN_TIMEOUT_SECONDS}]
+    [kwargs] = gw.sessions.kwargs
+    assert kwargs["fail_on_error"] is True
+    assert kwargs["run_timeout"] == inbound.TURN_TIMEOUT_SECONDS
     [report] = gw._inkbox.inbound.reports
     assert report[3:] == ("failed", "agent turn failed: TimeoutError", _data()["delivery_id"])
 
@@ -841,3 +843,23 @@ def test_interrupted_last_script_run_is_not_repeated(isolated_home):
 def test_report_response_handling(status, done):
     exc = ConnectionError("offline") if status is None else type("ApiError", (Exception,), {"status_code": status})()
     assert inbound._report_done(exc) is done
+
+
+def test_webhook_log_correlates_without_reply_or_body(caplog, monkeypatch):
+    import logging
+    from claude_agent_sdk import ResultMessage
+
+    async def consult(self, prompt, **kwargs):
+        kwargs["webhook"].observe(ResultMessage("success", 1, 1, False, 1, "id", result="private reply"))
+        return "private reply"
+
+    monkeypatch.setattr(_Session, "run_consult", consult)
+    caplog.set_level(logging.INFO)
+    event_id = "inbev_00000000-0000-4000-8000-000000000001"
+    gw = _gateway()
+    _run(gw, _data(event_id=event_id, body="private payload"))
+    [line] = [m for m in caplog.messages if "claude_webhook_turn" in m]
+    assert json.loads(line)["event_id"] == event_id
+    assert json.loads(line)["outcome"] == "text_only"
+    assert "private" not in caplog.text
+    assert not gw._inkbox.inbound.reports
