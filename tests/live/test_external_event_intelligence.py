@@ -79,10 +79,39 @@ def _gateway_log() -> str:
         return ""
 
 
-def _wait_for_log(marker: str) -> bool:
+def _turn_completed(log: str, event_id: str) -> bool:
+    # The live suite uses a dedicated gateway. External summaries omit event IDs,
+    # so a second open session makes attribution unsafe.
+    current = None
+    for line in log.splitlines():
+        _, _, session = line.partition(" inkbox_claude.sessions: [session external:")
+        if session and "] Claude Code session started" in session:
+            if current is not None:
+                pytest.fail("overlapping external sessions on the probe gateway")
+            current = session.split("] Claude Code session started", 1)[0]
+            continue
+        _, _, payload = line.partition(" inkbox_claude.webhook_telemetry: ")
+        if not payload or current is None:
+            continue
+        try:
+            record = json.loads(payload)
+        except json.JSONDecodeError:
+            continue  # The gateway may still be writing the last line.
+        if record.get("event") != "claude_webhook_turn" or record.get("kind") != "external":
+            continue
+        if current == f"live-e2e:{event_id}":
+            if (record.get("status") != "returned" or record.get("completed") is not True
+                    or record.get("failed") is not False):
+                pytest.fail("signed external event did not complete successfully")
+            return True
+        current = None
+    return False
+
+
+def _wait_for_turn(event_id: str) -> bool:
     deadline = time.monotonic() + TIMEOUT_S
     while time.monotonic() < deadline:
-        if marker in _gateway_log():
+        if _turn_completed(_gateway_log(), event_id):
             return True
         time.sleep(POLL_EVERY_S)
     return False
@@ -99,7 +128,6 @@ def test_signed_external_event_completes_agent_turn():
         "summary": "The synthetic deployment completed successfully.",
         "severity": "informational",
     }
-    marker = f"[bridge] external-event turn done: external:live-e2e:{event_id}"
 
     status, body = _post_external_event(envelope)
     try:
@@ -110,7 +138,7 @@ def test_signed_external_event_completes_agent_turn():
     assert accepted, (
         f"webhook not accepted (status={status})"
     )
-    turn_completed = _wait_for_log(marker)
+    turn_completed = _wait_for_turn(event_id)
     assert turn_completed, (
         "signed external event never completed the expected agent turn"
     )
