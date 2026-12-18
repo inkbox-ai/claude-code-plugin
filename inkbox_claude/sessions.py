@@ -777,6 +777,13 @@ class ContactSession:
                     else:
                         continue
                 outcome = "uncertain" if turn.submitted or turn.execution_observed or turn.saved_reply is not None else "failed"
+                if (turn.conversation is not None and outcome == "failed"
+                        and isinstance(exc, managed_work.ConversationRefused)):
+                    turn.failure = "native_dispatch_failed"
+                    await self.receipt(turn.mode, turn.reply_meta or {}, outcome)
+                    if turn.completion is not None and not turn.completion.done():
+                        turn.completion.set_exception(exc)
+                    continue  # Never send a notice to a conversation that changed.
                 await self.receipt(turn.mode, turn.reply_meta or {}, outcome)
                 if turn.checkpoint is None:
                     await self.notify_activity(turn.mode, turn.reply_meta or {}, "failed")

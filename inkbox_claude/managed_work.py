@@ -6,6 +6,11 @@ import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+
+class ConversationRefused(ValueError):
+    """The current conversation is no longer eligible to start."""
+
+
 _current = ContextVar("managed_deliveries", default=())
 
 

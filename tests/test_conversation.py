@@ -64,6 +64,9 @@ class ModelSocket:
             assert binding["session_id"] == self.session_id
             assert binding["live_ids"] == ["m3"]
             assert "temporary" not in str(request)
+            if self.known is None:
+                send(op="ready", binding=binding, admitted=False, reason="context_changed")
+                return
             send(op="ready", binding=binding, generation="one", admitted=True, known_ids=self.known)
             bound = await read()
             binding.update(generation="one", turn_id=self.turn_id)
@@ -99,7 +102,7 @@ class ModelSocket:
 
 
 @pytest.mark.parametrize("known,missing", [([], 3), ([("m0", "1")], 2),
-    ([(f"m{i}", "1") for i in range(3)], 0), ([("m1", "old")], 3)])
+    ([(f"m{i}", "1") for i in range(3)], 0), ([("m1", "old")], 3), (None, 0)])
 def test_active_session_only(tmp_path, monkeypatch, known, missing):
     from inkbox_claude.config import BridgeConfig
     from inkbox_claude.gateway import InkboxGateway
@@ -161,6 +164,11 @@ def test_active_session_only(tmp_path, monkeypatch, known, missing):
                     duplicate = await gateway._handle_webhook(signed_request(envelope, b"example"))
                     assert duplicate.status == 200
                 work.seal()
+                if known is None:
+                    assert not await work.done and work.failure == "native_dispatch_failed"
+                    assert not work.uncertain and not proxy.errors and not proxy.native
+                    send.assert_not_awaited()
+                    return
                 assert await work.done, proxy.errors
                 await session._worker
                 await proxy.finished.wait()

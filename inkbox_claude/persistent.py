@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from .conversation import _context, _live, _require, _text
+from .managed_work import ConversationRefused
 from .voice_notes import message_for, pending
 
 
@@ -88,6 +89,10 @@ class NativeTurn:
         binding = dict(version=1, harness="claude", session_id=session_id,
                        session_key=self.key, nonce=str(uuid4()),
                        live_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                       context_sha256=hashlib.sha256(json.dumps(
+                           bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+                       ).encode()).hexdigest(),
+                       omitted_hints=[k for k in ("facts", "memories", "recent") if not bundle[k]],
                        **{k: bundle[k] for k in (
                            "organization_id", "identity_id", "activation_id", "scope_revision",
                            "execution_id", "trigger_id", "live_ids", "channel", "conversation_id")})
@@ -113,6 +118,9 @@ class NativeTurn:
                     writer.close()
                 raise
         try:
+            if (ready.get("op") == "ready" and ready.get("admitted") is False
+                    and ready.get("reason") == "context_changed"):
+                raise ConversationRefused("Conversation changed before submission")
             _require(ready.get("op") == "ready" and ready.get("admitted") is True
                      and _text(ready.get("generation")))
             # Inspect before submission as well as at model time. A known
