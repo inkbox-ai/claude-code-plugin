@@ -141,19 +141,7 @@ _CHANNELS = {
 def _check_source(event, data, bundle):
     channel = bundle["channel"]
     conversation = bundle["conversation_id"]
-    if event in ("schedule.fired", "inbound.received"):
-        _require(bundle["live_ids"] == [bundle["trigger_id"]])
-    if event == "schedule.fired":
-        _require(channel == "schedule" and data.get("schedule_id") == conversation
-                 and data.get("occurrence_id") == bundle["execution_id"]
-                 and all(_text(data.get(k)) for k in ("name", "prompt", "intended_due_at")))
-    elif event == "inbound.received":
-        source = data.get("source")
-        _require(channel == "inbound" and isinstance(source, dict)
-                 and source.get("id") == "inbsrc_" + conversation
-                 and data.get("delivery_id") == bundle["execution_id"]
-                 and data.get("handler") == {"type": "agent"})
-    elif event in _TASKS:
+    if event in _TASKS:
         _require(channel == "a2a" and data.get("task_id") == conversation)
     else:
         _require(_CHANNELS.get(event) == channel)
@@ -168,7 +156,7 @@ def _check_source(event, data, bundle):
             _require(message.get(field) == conversation)
 
 
-def _tools(event, data, bundle):
+def _tools(event, data):
     if event in _TASKS:
         caller = data.get("caller")
         sender = data.get("sender")
@@ -178,29 +166,7 @@ def _tools(event, data, bundle):
                  and isinstance(sender, dict)
                  and all(sender.get(k) == caller[k] for k in ("identity_id", "organization_id")))
         return ["task_read", "task_reply"]
-    tools = ["history", "attachment", "reply", "schedule"]
-    if event in _CHANNELS and bundle["live_ids"]:
-        tools.append("private_reply")
-    return tools
-
-
-def _check_schedule(args):
-    action = args.get("action")
-    fields = args.get("fields", {})
-    _require(action in ("create", "update", "delete")
-             and set(args) <= {"action", "schedule_id", "expected_revision", "fields"}
-             and type(args.get("expected_revision")) is int and args["expected_revision"] >= 0
-             and isinstance(fields, dict) and set(fields) <= {"name", "task", "timing", "enabled"})
-    if action == "create":
-        _require(args["expected_revision"] == 0 and "schedule_id" not in args and {"name", "task", "timing"} <= fields.keys())
-    else:
-        _require(args["expected_revision"] > 0 and _text(args.get("schedule_id")))
-    if action == "delete":
-        _require(not fields)
-    if "task" in fields:
-        task = fields["task"]
-        _require(isinstance(task, dict) and set(task) == {"kind", "prompt"}
-                 and task["kind"] == "prompt" and _text(task["prompt"]))
+    return ["history", "attachment", "reply", "private_reply"]
 
 
 async def run_isolated(envelope, *, activation_id, identity_id, organization_id,
@@ -216,7 +182,7 @@ async def run_isolated(envelope, *, activation_id, identity_id, organization_id,
     _require(bundle["organization_id"] == organization_id and bundle["execution_id"] == execution_id
              and bundle["scope_revision"] == scope_revision)
     namespace = UUID(execution_id)
-    tools = _tools(envelope["event_type"], envelope["data"], bundle)
+    tools = _tools(envelope["event_type"], envelope["data"])
     prepared = prepare_conversation(bundle, budget=budget)
     catalog = await broker(str(uuid5(namespace, "catalog")), "mcp", {})
     _require(isinstance(catalog, dict) and isinstance(catalog.get("tools"), list)
@@ -244,8 +210,6 @@ async def run_isolated(envelope, *, activation_id, identity_id, organization_id,
             _require(set(arguments) == {"source_message_id", "channel", "text"}
                      and _text(arguments["channel"]) and _text(arguments["text"])
                      and arguments["source_message_id"] in bundle["live_ids"])
-        elif name == "schedule":
-            _check_schedule(arguments)
         elif name.startswith("mcp_"):
             name, arguments = "mcp", {"name": name, "arguments": arguments}
         if name == "task_reply" and arguments["state"] != "working":

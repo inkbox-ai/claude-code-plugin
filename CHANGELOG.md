@@ -2,7 +2,7 @@
 
 ## 0.2.39 (unreleased)
 
-- Add support for scoped conversation turns in compatible hosted environments. Earlier messages are supplied separately from the live request. Isolated task replies stay on the incoming task, and prompt schedules use the hosted scheduler.
+- Add support for scoped conversation turns in compatible hosted environments. Earlier messages are supplied separately from the live request. Isolated task replies stay on the incoming task.
 
 ## 0.2.38 (unreleased)
 

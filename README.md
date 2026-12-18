@@ -187,8 +187,7 @@ messages by source ID and revision for each model request. A delivery that
 requires temporary context cannot resume as an ordinary prompt after a restart.
 
 An isolated agent can read and reply to the incoming agent task. It cannot
-start a new task from that request. When scheduling is available on other
-turns, the host saves prompt schedules so they can run after the session ends.
+start a new task from that request.
 
 ## Sessions
 

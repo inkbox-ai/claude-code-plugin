@@ -275,7 +275,7 @@ def test_admission_and_close_failures(tmp_path, monkeypatch, fault):
         turn = NativeTurn("model.sock", "k" * 64, bundle)
         async with await asyncio.start_unix_server(serve, "model.sock"):
             async with asyncio.timeout(5):
-                expected = asyncio.CancelledError if fault == "cancelled" else ValueError
+                expected = asyncio.CancelledError if fault == "cancelled" else EOFError if fault == "lost" else ValueError
                 with pytest.raises(expected):
                     async with turn.open("session", "live") as model_input:
                         assert fault in {"lost", "cancelled"}
@@ -283,7 +283,7 @@ def test_admission_and_close_failures(tmp_path, monkeypatch, fault):
                         if fault == "cancelled":
                             raise asyncio.CancelledError
                 await closed.wait()
-                assert turn.bundle is None
+                assert (turn.bundle is None) == (fault in {"lost", "cancelled"})
                 if fault == "lost":
                     assert frames == ["bind", "finish"]
                 elif fault == "cancelled":
@@ -314,7 +314,12 @@ def test_pending_conversation_is_not_replayed(tmp_path, monkeypatch):
     store = IMessageState(BridgeConfig(identity="agent"))
     assert store.admit("room", "original", {"message_id": "1", "requires_conversation": True})
     assert store.admit("room", "ordinary", {"message_id": "2"})
-    assert [m["text"] for m in store.replay_pending()] == ["ordinary"]
+    for _ in range(2):
+        assert [m["text"] for m in store.replay_pending()] == ["ordinary"]
+        [notice] = store.pending_replies()
+        assert notice["text"] == "original" and "send it again" in notice["reply"]
+    store.mark(notice["meta"], "done")
+    assert not store.pending_replies()
 
 
 def companion_delivery(phase="live", channel="imessage"):
@@ -475,29 +480,22 @@ def test_task_is_reply_only(state):
     assert call.await_count == 2 and call.await_args.args[1] == "task_reply"
 
 
-def test_schedule_and_selected_tools():
+def test_only_selected_tools():
     envelope, _, binding = delivery()
     call = broker("schedule", "private_reply", "mcp_selected", "task_reply")
-    fields = dict(name="Daily", timing={"kind": "interval", "seconds": 86400},
-                  task={"kind": "prompt", "prompt": "Check progress"})
-    job = dict(action="create", expected_revision=0, fields=fields)
 
     async def run(request, invoke):
         for name, args in [
             ("private_reply", dict(source_message_id="m0", channel="sms", text="Hi")),
-            ("schedule", {**job, "fields": {**fields, "execution_grant": {}}}),
+            ("schedule", {}),
             ("mcp", {"name": "task_reply"}), ("task_reply", {}), ("mcp_unlisted", {}),
         ]:
             with pytest.raises(InvalidConversation):
                 await invoke("bad", name, args)
-        await invoke("save", "schedule", job)
-        await invoke("update", "schedule", dict(
-            action="update", schedule_id="daily", expected_revision=1, fields={"enabled": False}))
-        await invoke("remove", "schedule", dict(action="delete", schedule_id="daily", expected_revision=2))
         await invoke("selected", "mcp_selected", {})
 
     asyncio.run(run_isolated(envelope, **binding, run_turn=run, broker=call))
-    assert call.await_args_list[1].args[1:] == ("schedule", job)
+    assert call.await_count == 2
     assert call.await_args.args[1:] == ("mcp", {"name": "mcp_selected", "arguments": {}})
 
 
@@ -518,7 +516,7 @@ def test_gateway_checks_source_and_mode(monkeypatch):
 
 
 @pytest.mark.parametrize("channel", ["inbound", "schedule"])
-def test_job_delivery(channel):
+def test_reject_owner_delivery(channel):
     envelope, bundle, binding = delivery()
     bundle.update(channel=channel, live_ids=[envelope["id"]], history=[])
     execution = binding["execution_id"]
@@ -531,13 +529,10 @@ def test_job_delivery(channel):
             source={"id": "inbsrc_room"}, delivery_id=execution, handler={"type": "agent"}))
     run = AsyncMock()
     call = broker("history", "private_reply", "task_reply")
-    asyncio.run(run_isolated(envelope, **binding, run_turn=run, broker=call))
-    assert run.await_args.args[0]["tools"] == ["history"]
-    assert run.await_args.args[0]["live"]["data"] == envelope["data"]
-    envelope["data"]["occurrence_id" if channel == "schedule" else "delivery_id"] = str(uuid4())
     with pytest.raises(InvalidConversation):
         asyncio.run(run_isolated(envelope, **binding, run_turn=run, broker=call))
-    call.assert_awaited_once()
+    call.assert_not_awaited()
+    run.assert_not_awaited()
 
 
 def test_slack_uses_retained_message_id():
@@ -602,3 +597,35 @@ def test_webhook_requires_verified_delivery(monkeypatch):
     assert asyncio.run(gateway._handle_webhook(request)).status == 401
     request = signed_request(envelope, b"example")
     assert asyncio.run(gateway._handle_webhook(request)).status == 503
+
+
+def test_lost_open_reuses_reservation_only_before_submission(tmp_path, monkeypatch):
+    from inkbox_claude.persistent import NativeTurn
+
+    monkeypatch.chdir(tmp_path)
+    _, bundle, _ = delivery("persistent")
+
+    async def scenario():
+        attempts = []
+
+        async def serve(reader, writer):
+            try:
+                frame = json.loads(await reader.readline())
+                attempts.append(frame["binding"])
+                if len(attempts) == 2:
+                    ready = dict(op="ready", binding=frame["binding"], generation="one",
+                                 known_ids=[], admitted=True)
+                    writer.write(json.dumps(ready).encode() + b"\n")
+                    await writer.drain()
+            finally:
+                writer.close()
+
+        turn = NativeTurn("model.sock", "k" * 64, bundle)
+        async with await asyncio.start_unix_server(serve, "model.sock"):
+            with pytest.raises(OSError):
+                async with turn.open("session", "live"):
+                    raise OSError("after admission")
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        assert turn.bundle is None
+
+    asyncio.run(scenario())

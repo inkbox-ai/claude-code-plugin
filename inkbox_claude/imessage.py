@@ -203,8 +203,12 @@ class IMessageState:
     def replay_pending(self) -> list[dict[str, Any]]:
         """Call once at startup: interrupted work needs review, not a second model run."""
         with self._db() as db:
-            db.execute("UPDATE receipts SET state='uncertain' WHERE state IN ('running','sending') "
-                       "OR (state='pending' AND json_extract(meta, '$.requires_conversation')=1)")
+            db.execute("UPDATE receipts SET state='uncertain' WHERE state IN ('running','sending')")
+            # No model submission occurred. Use the normal recoverable reply path
+            # so a restart cannot turn this receipt into an ownerless running turn.
+            db.execute("UPDATE receipts SET state='reply_pending',reply=? WHERE state='pending' "
+                       "AND json_extract(meta, '$.requires_conversation')=1",
+                       (_json("I couldn't start this request before the restart. Please send it again."),))
             return [self._receipt(row) for row in db.execute(
                 "SELECT * FROM receipts WHERE state='pending' ORDER BY rowid"
             )]

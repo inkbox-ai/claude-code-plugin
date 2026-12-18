@@ -804,7 +804,7 @@ class ContactSession:
                     await self.close()
                 except Exception as fence_error:
                     exc = fence_error
-                if turn.conversation is not None:
+                if turn.conversation is not None and outcome == "uncertain":
                     if getattr(self, "_execution_blocked", False):
                         return
                     continue

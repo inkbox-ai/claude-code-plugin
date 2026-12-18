@@ -84,29 +84,45 @@ class NativeTurn:
         from inkbox.conversation import prepare_conversation
 
         _require(_text(session_id) and self.bundle is not None)
-        bundle, self.bundle = self.bundle, None
+        bundle = self.bundle
         binding = dict(version=1, harness="claude", session_id=session_id,
                        session_key=self.key, nonce=str(uuid4()),
                        live_sha256=hashlib.sha256(text.encode()).hexdigest(),
                        **{k: bundle[k] for k in (
                            "organization_id", "identity_id", "activation_id", "scope_revision",
                            "execution_id", "trigger_id", "live_ids", "channel", "conversation_id")})
-        async with asyncio.timeout(10):
-            reader, writer = await asyncio.open_unix_connection(self.socket_path)
+        # A lost acknowledgement may have reserved this nonce. Reconcile it
+        # with the host before submission. Never retry the native turn itself.
+        for attempt in range(3):
+            writer = None
+            try:
+                async with asyncio.timeout(10):
+                    reader, writer = await asyncio.open_unix_connection(self.socket_path)
+                    connection = ModelInput(reader, writer, binding, bundle)
+                    connection.send("open")
+                    ready = await connection.read()
+                break
+            except (OSError, EOFError):
+                if writer:
+                    writer.close()
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(0.1 * (attempt + 1))
+            except BaseException:
+                if writer:
+                    writer.close()
+                raise
         try:
-            connection = ModelInput(reader, writer, binding, bundle)
-            async with asyncio.timeout(10):
-                connection.send("open")
-                ready = await connection.read()
-                _require(ready.get("op") == "ready" and ready.get("admitted") is True
-                         and _text(ready.get("generation")))
-                # Inspect before submission as well as at model time. A known
-                # source cannot become a new trigger after a lost receipt.
-                known = ready.get("known_ids")
-                prepare_conversation(bundle, known_ids=known, budget=0)
-                live = {binding["trigger_id"], *binding["live_ids"]}
-                _require(all(source not in live for source, _ in known))
-                binding["generation"] = ready["generation"]
+            _require(ready.get("op") == "ready" and ready.get("admitted") is True
+                     and _text(ready.get("generation")))
+            # Inspect before submission as well as at model time. A known
+            # source cannot become a new trigger after a lost receipt.
+            known = ready.get("known_ids")
+            prepare_conversation(bundle, known_ids=known, budget=0)
+            live = {binding["trigger_id"], *binding["live_ids"]}
+            _require(all(source not in live for source, _ in known))
+            binding["generation"] = ready["generation"]
+            self.bundle = None
             try:
                 yield connection
                 async with asyncio.timeout(10):
@@ -133,7 +149,10 @@ class ModelInput:
         self.writer.write(json.dumps(data, separators=(",", ":")).encode() + b"\n")
 
     async def read(self):
-        data = json.loads(await self.reader.readline())
+        line = await self.reader.readline()
+        if not line:
+            raise EOFError("Conversation transport closed")
+        data = json.loads(line)
         _require(isinstance(data, dict) and data.get("binding") == self.binding)
         return data
 
