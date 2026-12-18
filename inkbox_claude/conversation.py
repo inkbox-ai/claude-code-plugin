@@ -40,14 +40,52 @@ def _bundle(envelope, *, mode, activation_id, identity_id):
              and bundle["mode"] == mode and bundle["identity_id"] == identity_id
              and _text(envelope.get("event_type")) and isinstance(envelope.get("data"), dict)
              and bundle["live_ids"])
-    companion = envelope.get("companion")
-    if companion is not None:
-        # A separate snapshot cannot be combined without an authoritative boundary.
-        _require(isinstance(companion, dict) and companion.get("phase") == "ordinary"
-                 and companion.get("conversation_id") == bundle["conversation_id"]
-                 and "history" not in companion)
     _check_source(envelope["event_type"], envelope["data"], bundle)
+    if envelope.get("companion") is not None:
+        _check_companion(envelope, bundle)
     return bundle
+
+
+def _check_companion(envelope, bundle):
+    meta, data = envelope["companion"], envelope["data"]
+    channel = bundle["channel"]
+    family = {"email": "mail", "sms": "phone", "imessage": "imessage",
+              "whatsapp": "whatsapp", "slack": "slack"}.get(channel)
+    _require(isinstance(meta, dict) and family and meta.get("channel") == family
+             and type(meta.get("sequence")) is int and 1 <= meta["sequence"] <= 2**53 - 1
+             and len(bundle["live_ids"]) == 1
+             and not (bundle["facts"] or bundle["memories"] or bundle["recent"]))
+
+    # Only isolated turns route activated group actions through the broker.
+    ids = {"scope_id", "conversation_id"}
+    if meta.get("phase") in ("initialization", "live"):
+        _require(bundle["mode"] == "ephemeral")
+        ids.add("activation_id")
+    else:
+        _require(meta.get("phase") == "ordinary")
+    _require(meta.keys() == ids | {"phase", "channel", "sequence"} and all(
+        _text(meta[k]) and re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", meta[k])
+        for k in ids
+    ))
+
+    conversation = meta["conversation_id"]
+    if channel == "slack":
+        thread = data.get("thread_ts") or data.get("message_ts")
+        _require(envelope["event_type"] != "slack.dm_received" and _text(thread))
+        conversation += ":" + thread
+        message = data.get("event")
+        _require(isinstance(message, dict))
+    else:
+        message = data["text_message" if channel == "sms" else "message"]
+        _require(message.get("direction") == "inbound" and message.get("is_group", True) is True
+                 and message.get("agent_identity_id", bundle["identity_id"]) == bundle["identity_id"])
+    _require(conversation == bundle["conversation_id"])
+    # Only the scoped bundle may carry history.
+    extra = {"history", "history_complete", "history_next_cursor", "reply_context", "context", "conversation"}
+    _require(extra.isdisjoint(envelope))
+    extra.update({"companion", "reply_to", "bcc_addresses", "contact_id", "actor_profile"})
+    _require(extra.isdisjoint(data) and extra.isdisjoint(message)
+             and all(row.get(key, []) == [] for row in (data, message) for key in ("contacts", "agent_identities")))
 
 
 def _live(envelope):

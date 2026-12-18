@@ -317,6 +317,100 @@ def test_pending_conversation_is_not_replayed(tmp_path, monkeypatch):
     assert [m["text"] for m in store.replay_pending()] == ["ordinary"]
 
 
+def companion_delivery(phase="live", channel="imessage"):
+    envelope, bundle, binding = delivery()
+    conversation = str(uuid4())
+    bundle.update(channel=channel, conversation_id=conversation)
+    meta = dict(scope_id=str(uuid4()), conversation_id=conversation, phase=phase, sequence=2,
+                channel={"email": "mail", "sms": "phone"}.get(channel, channel))
+    if phase != "ordinary":
+        meta["activation_id"] = str(uuid4())
+    envelope["companion"] = meta
+    if channel == "slack":
+        bundle["conversation_id"] += ":123.456"
+        envelope.update(event_type="slack.thread_reply_received", data=dict(
+            identity_id="agent", message_id="m3", conversation_id="C123", thread_ts="123.456",
+            message_ts="123.789", event={"text": "Question"}))
+    else:
+        envelope["event_type"] = {"email": "message", "sms": "text"}.get(channel, channel) + ".received"
+        message = {"id": "m3", "direction": "inbound",
+                   "thread_id" if channel == "email" else "conversation_id": conversation,
+                   {"email": "body", "sms": "text"}.get(channel, "content"): "Question"}
+        if channel in ("imessage", "whatsapp"):
+            message["is_group"] = True
+        envelope["data"] = {"text_message" if channel == "sms" else "message": message}
+    return envelope, bundle, binding
+
+
+@pytest.mark.parametrize("phase", ["ordinary", "initialization", "live"])
+@pytest.mark.parametrize("channel", ["email", "sms", "imessage", "whatsapp", "slack"])
+def test_companion_uses_only_scoped_history(phase, channel):
+    envelope, _, binding = companion_delivery(phase, channel)
+    run = AsyncMock()
+    asyncio.run(run_isolated(envelope, **binding, run_turn=run, broker=broker("reply")))
+    run.assert_awaited_once()
+    request = run.await_args.args[0]
+    assert request["context"].count("Same") == 3 and "Question" not in request["context"]
+    assert request["live"] == {k: envelope[k] for k in ("id", "event_type", "data")}
+    assert json.dumps(request).count("Question") == 1
+
+
+@pytest.mark.parametrize("patch", [
+    {"history": []}, {"history_complete": False}, {"history_next_cursor": None}, {"reply_context": {}},
+    {"channel": "phone"}, {"phase": "unknown"}, {"phase": "ordinary"}, {"sequence": True},
+    {"sequence": 0}, {"scope_id": ""}, {"activation_id": None}, {"conversation_id": str(uuid4())},
+])
+def test_companion_rejects_conflicting_metadata(patch):
+    envelope, _, binding = companion_delivery("initialization")
+    envelope["companion"].update(patch)
+    run, call = AsyncMock(), broker()
+    with pytest.raises(InvalidConversation):
+        asyncio.run(run_isolated(envelope, **binding, run_turn=run, broker=call))
+    run.assert_not_called()
+    call.assert_not_called()
+
+
+@pytest.mark.parametrize("channel,section,patch", [
+    ("imessage", "data", {"context": {"history": []}}),
+    ("imessage", "message", {"direction": "outbound"}),
+    ("imessage", "message", {"is_group": False}),
+    ("imessage", "bundle", {"memories": ["private"]}),
+    ("imessage", "bundle", {"live_ids": ["m2", "m3"]}),
+    ("whatsapp", "message", {"agent_identity_id": "other"}),
+    ("email", "message", {"reply_to": "other@example.com"}),
+    ("sms", "data", {"contacts": [{"name": "private"}]}),
+    ("slack", "data", {"thread_ts": "123.999"}),
+    ("slack", "event", {"history": []}),
+])
+def test_companion_rejects_unscoped_input(channel, section, patch):
+    envelope, bundle, binding = companion_delivery(channel=channel)
+    data = envelope["data"]
+    {"bundle": bundle, "data": data, **data}[section].update(patch)
+    run, call = AsyncMock(), broker()
+    with pytest.raises(InvalidConversation):
+        asyncio.run(run_isolated(envelope, **binding, run_turn=run, broker=call))
+    run.assert_not_called()
+    call.assert_not_called()
+
+
+def test_active_companion_requires_activation_and_isolated_delivery():
+    from inkbox_claude.conversation import dispatch_persistent
+
+    envelope, bundle, binding = companion_delivery()
+    bundle["mode"] = "persistent"
+    gateway = SimpleNamespace(_identity=SimpleNamespace(id="agent"), conversation_runtime=AsyncMock())
+    response = asyncio.run(dispatch_persistent(gateway, envelope, binding["activation_id"]))
+    assert response.status == 409
+    gateway.conversation_runtime.dispatch.assert_not_called()
+
+    bundle["mode"] = "ephemeral"
+    del envelope["companion"]["activation_id"]
+    call = broker()
+    with pytest.raises(InvalidConversation):
+        asyncio.run(run_isolated(envelope, **binding, run_turn=AsyncMock(), broker=call))
+    call.assert_not_called()
+
+
 def test_temporary_context_and_scope_changes():
     envelope, bundle, binding = delivery()
     bundle["facts"] = ["transient"]
