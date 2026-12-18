@@ -794,12 +794,12 @@ class ContactSession:
                 # An interrupt aborts the turn on purpose — the next queued
                 # message takes over, so it is not an error to report.
                 if self._interrupting:
-                    logger.info("[session %s] turn interrupted by a new message", self.chat_id)
+                    logger.info("Turn interrupted by a new message")
                     continue
                 if turn.conversation is not None:
                     logger.warning("Conversation turn outcome could not be confirmed")
                 else:
-                    logger.exception("[session %s] turn failed", self.chat_id)
+                    logger.warning("Turn failed")
                 try:
                     await self.close()
                 except Exception as fence_error:
@@ -813,7 +813,7 @@ class ContactSession:
                 try:
                     await self.send_fn(self.chat_id, _turn_error_notice(exc), turn.mode or self.mode, deepcopy(turn.reply_meta or self.reply_meta))
                 except Exception:
-                    logger.exception("[session %s] could not send the error notice", self.chat_id)
+                    logger.warning("Could not send the error notice")
                 if getattr(self, "_execution_blocked", False):
                     return
             finally:
