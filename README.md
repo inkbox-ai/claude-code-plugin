@@ -173,6 +173,22 @@ Set `INKBOX_INBOUND_TOOL_POLICY=auto` to approve every tool automatically on tur
 
 To give gateway sessions tools from other MCP servers, set `INKBOX_EXTRA_MCP_SERVERS` to a JSON object of server configs in Claude Code's `mcpServers` format, for example `{"tracker": {"type": "http", "url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer ${TRACKER_TOKEN}"}}}`. Header values, including `${VAR}` references, are passed to Claude Code unchanged and are never logged. These tools are not auto-allowed: they ask under `ask` and run under `auto`. The name `inkbox` is reserved, and an invalid value stops the gateway at startup.
 
+## Hosted conversations
+
+On compatible hosts, the plugin passes earlier messages to the model as read-only
+background for a single turn. Only the current request starts a turn. A host
+that cannot keep this background out of its saved session must leave this
+feature disabled. Ordinary webhook delivery stays available.
+
+Persistent conversation support is disabled by default. The gateway can accept
+a single email, SMS, iMessage, Slack or WhatsApp message with this extension.
+It checks the active session before submitting the message and filters earlier
+messages by source ID and revision for each model request. A delivery that
+requires temporary context cannot resume as an ordinary prompt after a restart.
+
+An isolated agent can read and reply to the incoming agent task. It cannot
+start a new task from that request.
+
 ## Sessions
 
 Direct sessions are keyed by Inkbox contact, so one person shares context across channels. SMS and iMessage groups instead use their conversation ID: all participants share one session, separate from direct messages and other groups. Reactions and delivery recovery stay in that group. Claude session IDs persist in `~/.inkbox-claude/sessions.json` across restarts. Each turn keeps its original reply destination, including errors and permission prompts. Automatic email replies use reply-all on the stored inbound message, preserving its To/CC and thread; explicit send tools can still start a new email. If a voice call ends before Claude finishes a voice reply, that late voice reply is dropped instead of silently switching to SMS or email.
