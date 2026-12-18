@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.39 (unreleased)
+
+- Add support for scoped conversation turns in compatible hosted environments. Earlier messages are supplied separately from the live request. Isolated task replies stay on the incoming task, and prompt schedules use the hosted scheduler.
+
 ## 0.2.38 (unreleased)
 
 - Update the signed external event test to verify the structured turn summary. Webhook behavior is unchanged.

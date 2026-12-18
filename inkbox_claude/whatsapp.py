@@ -124,7 +124,7 @@ def control_text(text, meta, handle):
     return text
 
 
-async def render_mentions(gateway, text, mentions):
+async def render_mentions(gateway, text, mentions, *, resolve_names=True):
     """Render verified mention tokens using names only, without contact memories."""
     names = {}
     enriched = []
@@ -136,7 +136,7 @@ async def render_mentions(gateway, text, mentions):
         if not isinstance(phone, str) or re.fullmatch(r"\+[1-9][0-9]{6,14}", phone) is None:
             phone = None
         is_agent = item.get("is_agent") is True
-        if phone and not is_agent and phone not in names:
+        if resolve_names and phone and not is_agent and phone not in names:
             try:
                 contact = await gateway._resolve_contact_full(kind="phone", value=phone)
             except Exception:
@@ -520,7 +520,7 @@ def auto_reply_kwargs(identity, meta):
     return {} if source.get("reply_style") == "plain" else {"reply_to_message_id": target}
 
 
-async def receive(gateway, envelope):
+async def receive(gateway, envelope, *, turn_context=None):
     """Keep each conversation's arrival order while resolving message context."""
     conversation = str(((envelope.get("data") or {}).get("message") or {}).get("conversation_id") or "")
     locks = getattr(gateway, "_whatsapp_receive_locks", None)
@@ -531,10 +531,10 @@ async def receive(gateway, envelope):
     if lock is None:
         lock = locks[key] = asyncio.Lock()
     async with lock:
-        return await _receive_message(gateway, envelope)
+        return await _receive_message(gateway, envelope, turn=turn_context)
 
 
-async def _receive_message(gateway, envelope):
+async def _receive_message(gateway, envelope, *, turn=None):
     from aiohttp import web
 
     data = envelope.get("data") or {}
@@ -574,9 +574,9 @@ async def _receive_message(gateway, envelope):
     try:
         original_text = text
         mentions = message.get("mentions") if isinstance(message.get("mentions"), list) else []
-        rendered_text, mentions = await render_mentions(gateway, text, mentions)
+        rendered_text, mentions = await render_mentions(gateway, text, mentions, resolve_names=turn is None)
         body, _ = await with_media(gateway, message, rendered_text)
-        reply_context = await render_reply_context(gateway, message)
+        reply_context = None if turn else await render_reply_context(gateway, message)
         if reply_context:
             body += "\n" + reply_context
         contact = None if is_group(message) else await gateway._resolve_contact_full(kind="phone", value=sender)
@@ -633,12 +633,14 @@ async def _receive_message(gateway, envelope):
         if is_group(message):
             body = ("Group WhatsApp policy: follow the conversation as context. Reply only when addressed or a visible answer is expected. "
                     "For ordinary chatter, use [SILENT].\n" + body)
+        from .persistent import turn_options
+        options = turn_options(turn, meta)
         store = gateway._channel_store("whatsapp")
         if not store.admit(chat_id, body, meta):
             gateway._dedup_commit(key)
             return web.json_response({"ok": True, "deduped": True})
         try:
-            await gateway.sessions.get(chat_id).handle_inbound(body, "whatsapp", meta)
+            await gateway.sessions.get(chat_id).handle_inbound(body, "whatsapp", meta, **options)
         except BaseException:
             store.forget_pending(meta)
             raise
