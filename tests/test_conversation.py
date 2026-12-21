@@ -58,12 +58,25 @@ class ModelSocket:
 
         try:
             request = await read()
+            if request["op"] in {"hold", "release"}:
+                assert "history" not in request["source"]
+                send(ok=True)
+                return
             assert request["op"] == "open"
             binding = request["binding"]
             assert len(binding["session_key"]) == 64
             assert binding["session_id"] == self.session_id
             assert binding["live_ids"] == ["m3"]
             assert "temporary" not in str(request)
+            if self.known == "rotate":
+                self.previous = self.session_id
+                self.known = []
+                send(op="ready", binding=binding, admitted=False, reason="fresh_session")
+                await writer.drain()
+                writer.close()
+                return
+            if hasattr(self, "previous"):
+                assert request["previous_session"] == self.previous != self.session_id
             if self.known is None:
                 send(op="ready", binding=binding, admitted=False, reason="context_changed")
                 return
@@ -97,12 +110,13 @@ class ModelSocket:
             self.errors.append(exc)
         finally:
             writer.close()
-            self.ready.set()
-            self.finished.set()
+            if getattr(self, "previous", None) != self.session_id:
+                self.ready.set()
+                self.finished.set()
 
 
 @pytest.mark.parametrize("known,missing", [([], 3), ([("m0", "1")], 2),
-    ([(f"m{i}", "1") for i in range(3)], 0), ([("m1", "old")], 3), (None, 0)])
+    ([(f"m{i}", "1") for i in range(3)], 0), ([("m1", "old")], 3), (None, 0), ("rotate", 3)])
 def test_active_session_only(tmp_path, monkeypatch, known, missing):
     from inkbox_claude.config import BridgeConfig
     from inkbox_claude.gateway import InkboxGateway
@@ -143,8 +157,9 @@ def test_active_session_only(tmp_path, monkeypatch, known, missing):
                        is_error=False, num_turns=1, session_id=proxy.session_id, result="Answer")
 
         async def connect(client):
-            assert client.options.resume == resume
-            if resume is None:
+            expected = None if hasattr(proxy, "previous") else resume
+            assert client.options.resume == expected
+            if expected is None:
                 assert client.options.session_id
                 proxy.session_id = client.options.session_id
             else:
@@ -153,6 +168,7 @@ def test_active_session_only(tmp_path, monkeypatch, known, missing):
             client._query = SimpleNamespace(receive_messages=response)
 
         monkeypatch.setattr(ClaudeSDKClient, "connect", connect)
+        monkeypatch.setattr(ClaudeSDKClient, "disconnect", AsyncMock())
         session._context = [{"id": "legacy", "text": "legacy context"}]
         gateway.sessions = SimpleNamespace(get=lambda key: session if key == "chat" else None)
         async with await asyncio.start_unix_server(proxy.serve, "model.sock"):
@@ -635,5 +651,47 @@ def test_lost_open_reuses_reservation_only_before_submission(tmp_path, monkeypat
                     raise OSError("after admission")
         assert len(attempts) == 2 and attempts[0] == attempts[1]
         assert turn.bundle is None
+
+    asyncio.run(scenario())
+
+def test_retry_and_renewal_before_native_submission(tmp_path, monkeypatch):
+    from inkbox_claude.persistent import FreshSessionRequired, NativeTurn
+
+    monkeypatch.chdir(tmp_path)
+    _, bundle, _ = delivery("persistent")
+
+    async def scenario():
+        requests = []
+
+        async def respond(reader, writer):
+            try:
+                request = json.loads(await reader.readline())
+                requests.append(request)
+                if len(requests) < 4:
+                    return
+                data = dict(op="ready", binding=request["binding"], admitted=False, reason="fresh_session")
+                if len(requests) == 5:
+                    data.update(admitted=True, generation="fresh", known_ids=[])
+                writer.write(json.dumps(data).encode() + b"\n")
+                await writer.drain()
+            finally:
+                writer.close()
+
+        turn = NativeTurn("model.sock", "a" * 64, bundle)
+        async with await asyncio.start_unix_server(respond, "model.sock"):
+            with pytest.raises(FreshSessionRequired):
+                async with turn.open("original", "Question"):
+                    pytest.fail("The original session must stay unused")
+            assert requests == [requests[0]] * 4
+            with pytest.raises(InvalidConversation):
+                async with turn.open("original", "Question"):
+                    pytest.fail("Reused the old session")
+            with pytest.raises(OSError):
+                async with turn.open("fresh", "Question"):
+                    raise OSError("turn failed")
+            assert len(requests) == 5
+            assert requests[-1]["previous_session"] == "original"
+            assert requests[-1]["binding"]["session_id"] == "fresh"
+            assert turn.bundle is None
 
     asyncio.run(scenario())

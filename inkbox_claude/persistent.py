@@ -4,12 +4,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from .conversation import _context, _live, _require, _text
-from .managed_work import ConversationRefused
+from .managed_work import ConversationRefused, FreshSessionRequired
 from .voice_notes import message_for, pending
+
+
+SOURCE = ("organization_id", "identity_id", "activation_id", "scope_revision",
+          "execution_id", "trigger_id", "live_ids", "channel", "conversation_id")
 
 
 class PersistentRuntime:
@@ -17,6 +22,39 @@ class PersistentRuntime:
 
     def __init__(self, socket_path):
         self.socket_path = socket_path
+
+    async def notify(self, op, bundle):
+        if not bundle:
+            return
+        try:
+            async with asyncio.timeout(3):
+                reader, writer = await asyncio.open_unix_connection(self.socket_path)
+                try:
+                    frame = {"op": op, "source": {k: bundle[k] for k in SOURCE}}
+                    writer.write(json.dumps(frame, separators=(",", ":")).encode() + b"\n")
+                    await writer.drain()
+                    await reader.readline()
+                finally:
+                    writer.close()
+        except (OSError, ValueError, KeyError, TypeError):
+            # A lost notification expires independently of delivery settlement.
+            pass
+
+    async def maintain(self, inbox):
+        """Keep queued deliveries and running turns attached during long waits."""
+        while True:
+            await asyncio.sleep(90)
+            try:
+                rows = inbox.db.execute(
+                    "SELECT json_extract(payload,'$.hosted_delivery.conversation') FROM deliveries "
+                    "WHERE activation=? AND state IN ('pending','dispatching') "
+                    "AND json_type(payload,'$.hosted_delivery.conversation')='object'",
+                    (inbox.activation_id,),
+                ).fetchall()
+                for i in range(0, len(rows), 8):
+                    await asyncio.gather(*(self.notify("hold", json.loads(row[0])) for row in rows[i:i + 8]))
+            except (sqlite3.Error, ValueError):
+                continue
 
     @staticmethod
     def supports(envelope, bundle):
@@ -78,6 +116,7 @@ class NativeTurn:
     def __init__(self, socket_path, key, bundle):
         self.socket_path = socket_path
         self.key = key
+        self.previous_session = None
         self.bundle = bundle
 
     @asynccontextmanager
@@ -93,31 +132,36 @@ class NativeTurn:
                            bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
                        ).encode()).hexdigest(),
                        omitted_hints=[k for k in ("facts", "memories", "recent") if not bundle[k]],
-                       **{k: bundle[k] for k in (
-                           "organization_id", "identity_id", "activation_id", "scope_revision",
-                           "execution_id", "trigger_id", "live_ids", "channel", "conversation_id")})
+                       **{k: bundle[k] for k in SOURCE})
+        _require(session_id != self.previous_session)
         # A lost acknowledgement may have reserved this nonce. Reconcile it
         # with the host before submission. Never retry the native turn itself.
-        for attempt in range(3):
+        delays = (0.25, 0.5, 1, 2, 4, 6, 8)
+        deadline = asyncio.get_running_loop().time() + 45
+        for attempt in range(len(delays) + 1):
             writer = None
             try:
-                async with asyncio.timeout(10):
+                async with asyncio.timeout_at(min(deadline, asyncio.get_running_loop().time() + 12)):
                     reader, writer = await asyncio.open_unix_connection(self.socket_path)
                     connection = ModelInput(reader, writer, binding, bundle)
-                    connection.send("open")
+                    connection.send("open", **({"previous_session": self.previous_session} if self.previous_session else {}))
                     ready = await connection.read()
                 break
             except (OSError, EOFError):
                 if writer:
                     writer.close()
-                if attempt == 2:
+                if attempt == len(delays) or asyncio.get_running_loop().time() + delays[attempt] >= deadline:
                     raise
-                await asyncio.sleep(0.1 * (attempt + 1))
+                await asyncio.sleep(delays[attempt])
             except BaseException:
                 if writer:
                     writer.close()
                 raise
         try:
+            if (ready.get("op") == "ready" and ready.get("admitted") is False
+                    and ready.get("reason") == "fresh_session" and self.previous_session is None):
+                self.previous_session = session_id
+                raise FreshSessionRequired()
             if (ready.get("op") == "ready" and ready.get("admitted") is False
                     and ready.get("reason") == "context_changed"):
                 raise ConversationRefused("Conversation changed before submission")

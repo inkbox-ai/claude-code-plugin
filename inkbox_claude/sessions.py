@@ -1415,6 +1415,26 @@ class ContactSession:
                             raise RuntimeError("WhatsApp host completion could not be confirmed")
                     reply = (final or "\n\n".join(chunks)).strip()
                     break
+                except managed_work.FreshSessionRequired:
+                    if (turn.conversation is None or turn.submitted or turn.execution_observed or turn.cancelled
+                            or self._interrupting or self._shutting_down or self._client is not client):
+                        raise
+                    if typing_task is not None:
+                        typing_task.cancel()
+                        await asyncio.gather(typing_task, return_exceptions=True)
+                        typing_task = None
+                    self._turn_active = False
+                    self._context.clear()
+                    self._save_context()
+                    self.resume_session_id = None
+                    if self.on_clear is not None:
+                        self.on_clear(self.chat_id)
+                    self.always_allowed.clear()
+                    await self.close()
+                    if self._interrupting or turn.cancelled or self._shutting_down:
+                        raise
+                    generation = self._client_generation
+                    continue
                 except Exception as exc:
                     if turn.conversation is not None:
                         raise
