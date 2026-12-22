@@ -165,7 +165,7 @@ def test_active_session_only(tmp_path, monkeypatch, known, missing):
             else:
                 assert client.options.session_id is None
             client._transport = SimpleNamespace(write=write)
-            client._query = SimpleNamespace(receive_messages=response)
+            client._query = SimpleNamespace(receive_messages=response, track_prompt=lambda msg: msg, read_until_idle=False)
 
         monkeypatch.setattr(ClaudeSDKClient, "connect", connect)
         monkeypatch.setattr(ClaudeSDKClient, "disconnect", AsyncMock())
