@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.39 (unreleased)
+
+- Use the shared SDK to validate conversation deliveries and prepare temporary context.
+- If a conversation changes before a queued message can start, the message fails without sending a reply.
+- Add support for scoped conversation turns in compatible hosted environments. Earlier messages are supplied separately from the live request. Isolated task replies stay on the incoming task.
+
 ## 0.2.38 (unreleased)
 
 - Update the signed external event test to verify the structured turn summary. Webhook behavior is unchanged.

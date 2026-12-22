@@ -6,6 +6,15 @@ import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+
+class FreshSessionRequired(Exception):
+    """The queued message can start only in a new session."""
+
+
+class ConversationRefused(ValueError):
+    """The current conversation is no longer eligible to start."""
+
+
 _current = ContextVar("managed_deliveries", default=())
 
 

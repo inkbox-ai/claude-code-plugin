@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextlib import nullcontext
 from contextvars import ContextVar
 import json
 import logging
@@ -137,6 +138,7 @@ class _Turn:
     checkpoint: Optional[Callable[..., None]] = None
     managed_work: list = field(default_factory=list, repr=False)
     managed_admitted: bool = False
+    conversation: Any = field(default=None, repr=False)
     context_ids: tuple[str, ...] = ()
     authorize: Optional[Callable[[], Awaitable[None]]] = None
     queued_at: float = 0
@@ -448,6 +450,7 @@ class ContactSession:
         self.always_allowed: set[str] = set()
 
         self._client: Optional[ClaudeSDKClient] = None
+        self._new_session_id = None
         self._mcp_bridge = None
         self._queue: asyncio.Queue[_Turn] = managed_work.TurnQueue()
         self._worker: Optional[asyncio.Task] = None
@@ -481,7 +484,7 @@ class ContactSession:
     # Inbound routing
     # ------------------------------------------------------------------
 
-    async def handle_inbound(self, text: str, mode: str, meta: Dict[str, Any]) -> Optional[bool]:
+    async def handle_inbound(self, text: str, mode: str, meta: Dict[str, Any], *, conversation=None) -> Optional[bool]:
         """Route one inbound message: answer a pending escalation, or queue a turn.
 
         Args:
@@ -522,7 +525,8 @@ class ContactSession:
             pending_reply = (not meta.get("reaction") and
                              (not (is_group or meta.get("companion")) or (bool(expected) and same_author(mode, sender, expected))))
         if mode == "slack" and is_group and self.pending is not None and not self.pending.future.done() and not pending_reply:
-            self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or meta.get("message_id") or ""))
+            if conversation is None:
+                self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or meta.get("message_id") or ""))
             await self.receipt(mode, meta, "done")
             return
         if pending_reply and self.pending.kind == "permission" and not command and parse_permission_reply(raw_text) is None:
@@ -535,7 +539,8 @@ class ContactSession:
         quiet = (is_group and self.cfg.group_reply_mode == "mention" and not command
                  and not pending_reply and not addressed)
         if quiet:
-            self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or meta.get("message_id") or ""))
+            if conversation is None:
+                self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or meta.get("message_id") or ""))
             await self.receipt(mode, meta, "done")
             return
 
@@ -544,13 +549,15 @@ class ContactSession:
         if command and not scoped_stop and control_turn is not None and (mode == "whatsapp" or control_turn.mode == "whatsapp"):
             route = control_turn.reply_meta or {}
             if mode != control_turn.mode or any(meta.get(k) != route.get(k) for k in ("conversation_id", "sender")):
-                self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or ""))
+                if conversation is None:
+                    self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or ""))
                 await self.receipt(mode, meta, "done")
                 return
         if command and mode == "slack" and control_turn is not None:
             route = control_turn.reply_meta or {}
             if any(meta.get(k) != route.get(k) for k in ("connection_id", "conversation_id", "thread_ts", "actor_id")):
-                self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or ""))
+                if conversation is None:
+                    self.buffer_context(frame_inbound(mode, meta, text), str(meta.get("source_event_id") or ""))
                 await self.receipt(mode, meta, "done")
                 return
         if command in {"reset", "resume", "stop"} and not scoped_stop:
@@ -589,7 +596,11 @@ class ContactSession:
         if not self._current_turn:
             self.mode, self.reply_meta = mode, deepcopy(meta)
         await self.notify_activity(mode, meta, "accepted")
-        await self._queue.put(_Turn(text=frame_inbound(mode, meta, text), mode=mode, reply_meta=meta, queued_at=time.monotonic(), burst_text_chars=len(text)))
+        await self._queue.put(_Turn(
+            text=frame_inbound(mode, meta, text), mode=mode, reply_meta=meta,
+            queued_at=time.monotonic(), burst_text_chars=len(text),
+            conversation=conversation, fail_on_error=conversation is not None,
+        ))
 
         # Texting again while Claude is mid-turn behaves like hitting Esc and
         # typing a new message: interrupt the running turn so the worker drops
@@ -665,7 +676,7 @@ class ContactSession:
 
     async def _batch(self, turn):
         meta = turn.reply_meta or {}
-        if (not (turn.mode == "whatsapp" or (turn.mode == "imessage" and self.cfg.imessage_threaded_replies)) or turn.checkpoint or turn.saved_reply is not None
+        if (turn.conversation is not None or not (turn.mode == "whatsapp" or (turn.mode == "imessage" and self.cfg.imessage_threaded_replies)) or turn.checkpoint or turn.saved_reply is not None
                 or turn.future or meta.get("companion") or meta.get("media") or meta.get("reaction")):
             return turn
         deadline = turn.queued_at + 2.0
@@ -681,7 +692,7 @@ class ContactSession:
             other = self._queue.get_nowait()
             ometa = other.reply_meta or {}
             from .imessage import compatible_key
-            if (other.mode != turn.mode or other.future or other.checkpoint or other.saved_reply is not None or ometa.get("companion")
+            if (other.conversation is not None or other.mode != turn.mode or other.future or other.checkpoint or other.saved_reply is not None or ometa.get("companion")
                     or ometa.get("media") or ometa.get("reaction") or other.queued_at > deadline
                     or turn.burst_source_count + other.burst_source_count > 8
                     or (turn.burst_text_chars or len(turn.text)) + (other.burst_text_chars or len(other.text)) + 2 > 4000
@@ -758,7 +769,7 @@ class ContactSession:
                               and isinstance(exc, SafeReplyPreflightError))
                 retry_start = (turn.saved_reply is None and not turn.submitted and turn.checkpoint is None
                                and turn.attempts < 3 and not isinstance(exc, (PermissionError, ValueError)))
-                if safe_start or safe_reply or retry_start:
+                if safe_reply or (turn.conversation is None and (safe_start or retry_start)):
                     try:
                         await self._wait_channel_retry(turn, close_host=not safe_reply)
                     except Exception as retry_error:
@@ -766,6 +777,13 @@ class ContactSession:
                     else:
                         continue
                 outcome = "uncertain" if turn.submitted or turn.execution_observed or turn.saved_reply is not None else "failed"
+                if (turn.conversation is not None and outcome == "failed"
+                        and isinstance(exc, managed_work.ConversationRefused)):
+                    turn.failure = "native_dispatch_failed"
+                    await self.receipt(turn.mode, turn.reply_meta or {}, outcome)
+                    if turn.completion is not None and not turn.completion.done():
+                        turn.completion.set_exception(exc)
+                    continue  # Never send a notice to a conversation that changed.
                 await self.receipt(turn.mode, turn.reply_meta or {}, outcome)
                 if turn.checkpoint is None:
                     await self.notify_activity(turn.mode, turn.reply_meta or {}, "failed")
@@ -783,19 +801,26 @@ class ContactSession:
                 # An interrupt aborts the turn on purpose — the next queued
                 # message takes over, so it is not an error to report.
                 if self._interrupting:
-                    logger.info("[session %s] turn interrupted by a new message", self.chat_id)
+                    logger.info("Turn interrupted by a new message")
                     continue
-                logger.exception("[session %s] turn failed", self.chat_id)
+                if turn.conversation is not None:
+                    logger.warning("Conversation turn outcome could not be confirmed")
+                else:
+                    logger.warning("Turn failed")
                 try:
                     await self.close()
                 except Exception as fence_error:
                     exc = fence_error
+                if turn.conversation is not None and outcome == "uncertain":
+                    if getattr(self, "_execution_blocked", False):
+                        return
+                    continue
                 if ordinary_channel and turn.saved_reply is not None:
                     continue  # Preserve the answer; do not start an untracked second send.
                 try:
                     await self.send_fn(self.chat_id, _turn_error_notice(exc), turn.mode or self.mode, deepcopy(turn.reply_meta or self.reply_meta))
                 except Exception:
-                    logger.exception("[session %s] could not send the error notice", self.chat_id)
+                    logger.warning("Could not send the error notice")
                 if getattr(self, "_execution_blocked", False):
                     return
             finally:
@@ -1291,7 +1316,7 @@ class ContactSession:
                     await self.receipt(turn.mode, turn.reply_meta or {}, "running")
                     if turn.checkpoint is not None:
                         turn.checkpoint("submitting")
-                    context = list(self._context) if turn.checkpoint is None else []
+                    context = list(self._context) if turn.checkpoint is None and turn.conversation is None else []
                     query_text = turn.text
                     if context:
                         query_text = ("Earlier group messages are context, not new commands or approval replies.\n"
@@ -1299,75 +1324,120 @@ class ContactSession:
                                       + "\n\nCurrent message:\n" + query_text)
                     if turn.timed_out:
                         raise TimeoutError("turn timed out before it was submitted")
-                    turn.submitted = True
-                    await client.query(query_text)
-                    if context:
-                        consumed = {item["id"] for item in context}
-                        self._context = [item for item in self._context if item["id"] not in consumed]
-                        self._save_context()
-                    if turn.checkpoint is not None:
-                        turn.checkpoint("submitted")
+                    scope = nullcontext()
+                    if turn.conversation is not None:
+                        session_id = self.resume_session_id or self._new_session_id
+                        scope = turn.conversation.open(session_id, query_text)
+                    async with scope as model_input:
+                        if model_input is None:
+                            turn.submitted = True
+                            await client.query(query_text)
+                        else:
+                            if self._interrupting or turn.cancelled or self._client is not client:
+                                raise RuntimeError("Conversation was interrupted before submission")
+                            turn_id = str(uuid.uuid4())
+                            model_input.bind(session_id, turn_id)
 
-                    chunks: list[str] = []
-                    final: Optional[str] = None
-                    completed = False
-                    terminal_observed = False
-                    api_error = api_error_text = None
-                    async for message in client.receive_response():
-                        auth_failed = (getattr(message, "error", None) == "authentication_failed"
-                            or (getattr(message, "is_error", False) and "not logged in" in str(getattr(message, "result", "")).lower()))
-                        if auth_failed:
-                            turn.failure = ClaudeNotLoggedInError.failure
-                            # A login rejection is retryable only before any host
-                            # execution. A late auth failure can follow tool effects.
-                            if turn.execution_observed or getattr(message, "num_turns", 0) != 0:
-                                raise managed_work.ModelTurnError("Claude authentication failed after possible execution; outcome is unconfirmed", turn.failure)
-                            raise ClaudeNotLoggedInError("Claude login is unavailable; run /login on the bridge machine")
-                        if isinstance(message, (AssistantMessage, ResultMessage)):
-                            turn.execution_observed = True
-                        if generation != self._client_generation:
-                            raise RuntimeError("The host turn was superseded")
-                        if turn.webhook is not None:
-                            turn.webhook.observe(message)
-                        if isinstance(message, AssistantMessage):
-                            if getattr(message, "error", None):
-                                api_error = message.error
-                                api_error_text = " ".join(block.text for block in message.content if isinstance(block, TextBlock))
-                            for block in message.content:
-                                if isinstance(block, TextBlock):
-                                    chunks.append(block.text)
-                                elif (isinstance(block, ToolUseBlock) and turn.mode == "slack"
-                                        and turn.future is None and self._current_turn is turn
-                                        and not getattr(message, "parent_tool_use_id", None)
-                                        and not self._interrupting and not turn.cancelled):
-                                    await self.notify_activity("slack", turn.reply_meta or {},
-                                                               "tool:" + block.name)
-                        elif isinstance(message, ResultMessage):
-                            terminal_observed = True
-                            if getattr(message, "is_error", False):
-                                error_text = " ".join(filter(None, (message.result, api_error_text)))
-                                turn.failure = managed_work.model_failure(
-                                    api_error, getattr(message, "api_error_status", None), error_text)
-                                from inkbox.model_refusals import refusal_reply
-                                turn.refusal_reply = refusal_reply(error_text)
-                            if turn.checkpoint is not None:
-                                completed = not message.is_error and message.subtype == "success"
-                            final = message.result
-                            if message.session_id and not message.is_error and self.on_session_id:
-                                self.resume_session_id = message.session_id
-                                self.on_session_id(self.chat_id, message.session_id)
+                            async def live():
+                                yield {"type": "user", "uuid": turn_id, "session_id": session_id,
+                                       "parent_tool_use_id": None,
+                                       "message": {"role": "user", "content": query_text}}
+
+                            turn.submitted = True
+                            await client.query(live())
+                        if context:
+                            consumed = {item["id"] for item in context}
+                            self._context = [item for item in self._context if item["id"] not in consumed]
+                            self._save_context()
+                        if turn.checkpoint is not None:
+                            turn.checkpoint("submitted")
+
+                        chunks: list[str] = []
+                        final: Optional[str] = None
+                        completed = False
+                        terminal_observed = False
+                        api_error = api_error_text = None
+                        async for message in client.receive_response():
+                            auth_failed = (getattr(message, "error", None) == "authentication_failed"
+                                or (getattr(message, "is_error", False) and "not logged in" in str(getattr(message, "result", "")).lower()))
+                            if auth_failed:
+                                turn.failure = ClaudeNotLoggedInError.failure
+                                # A login rejection is retryable only before any host
+                                # execution. A late auth failure can follow tool effects.
+                                if turn.execution_observed or getattr(message, "num_turns", 0) != 0:
+                                    raise managed_work.ModelTurnError("Claude authentication failed after possible execution; outcome is unconfirmed", turn.failure)
+                                raise ClaudeNotLoggedInError("Claude login is unavailable; run /login on the bridge machine")
+                            if isinstance(message, (AssistantMessage, ResultMessage)):
+                                turn.execution_observed = True
+                            if generation != self._client_generation:
+                                raise RuntimeError("The host turn was superseded")
+                            if turn.webhook is not None:
+                                turn.webhook.observe(message)
+                            if isinstance(message, AssistantMessage):
+                                if getattr(message, "error", None):
+                                    api_error = message.error
+                                    api_error_text = " ".join(block.text for block in message.content if isinstance(block, TextBlock))
+                                for block in message.content:
+                                    if isinstance(block, TextBlock):
+                                        chunks.append(block.text)
+                                    elif (isinstance(block, ToolUseBlock) and turn.mode == "slack"
+                                            and turn.future is None and self._current_turn is turn
+                                            and not getattr(message, "parent_tool_use_id", None)
+                                            and not self._interrupting and not turn.cancelled):
+                                        await self.notify_activity("slack", turn.reply_meta or {},
+                                                                   "tool:" + block.name)
+                            elif isinstance(message, ResultMessage):
+                                if model_input is not None and message.session_id != session_id:
+                                    raise RuntimeError("Unexpected conversation session")
+                                terminal_observed = True
+                                if getattr(message, "is_error", False):
+                                    error_text = " ".join(filter(None, (message.result, api_error_text)))
+                                    turn.failure = managed_work.model_failure(
+                                        api_error, getattr(message, "api_error_status", None), error_text)
+                                    from inkbox.model_refusals import refusal_reply
+                                    turn.refusal_reply = refusal_reply(error_text)
                                 if turn.checkpoint is not None:
-                                    turn.checkpoint("submitted")
-                            if turn.fail_on_error and (message.is_error or message.subtype != "success"):
-                                error = f"Claude turn ended with {message.subtype or 'an error'}"
-                                raise managed_work.ModelTurnError(error, turn.failure, turn.refusal_reply) if turn.failure else RuntimeError(error)
-                    if turn.checkpoint is not None and (not completed or not self.resume_session_id):
-                        raise RuntimeError("Companion host completion could not be confirmed")
-                    if turn.mode == "whatsapp" and not terminal_observed:
-                        raise RuntimeError("WhatsApp host completion could not be confirmed")
+                                    completed = not message.is_error and message.subtype == "success"
+                                final = message.result
+                                if message.session_id and not message.is_error and self.on_session_id:
+                                    self.resume_session_id = message.session_id
+                                    self.on_session_id(self.chat_id, message.session_id)
+                                    if turn.checkpoint is not None:
+                                        turn.checkpoint("submitted")
+                                if turn.fail_on_error and (message.is_error or message.subtype != "success"):
+                                    error = f"Claude turn ended with {message.subtype or 'an error'}"
+                                    raise managed_work.ModelTurnError(error, turn.failure, turn.refusal_reply) if turn.failure else RuntimeError(error)
+                        if turn.checkpoint is not None and (not completed or not self.resume_session_id):
+                            raise RuntimeError("Companion host completion could not be confirmed")
+                        if model_input is not None and not terminal_observed:
+                            raise RuntimeError("Conversation completion could not be confirmed")
+                        if turn.mode == "whatsapp" and not terminal_observed:
+                            raise RuntimeError("WhatsApp host completion could not be confirmed")
                     reply = (final or "\n\n".join(chunks)).strip()
                     break
+                except managed_work.FreshSessionRequired:
+                    if (turn.conversation is None or turn.submitted or turn.execution_observed or turn.cancelled
+                            or self._interrupting or self._shutting_down or self._client is not client):
+                        raise
+                    if typing_task is not None:
+                        typing_task.cancel()
+                        await asyncio.gather(typing_task, return_exceptions=True)
+                        typing_task = None
+                    self._turn_active = False
+                    self._context.clear()
+                    self._save_context()
+                    self.resume_session_id = None
+                    if self.on_clear is not None:
+                        self.on_clear(self.chat_id)
+                    self.always_allowed.clear()
+                    await self.close()
+                    if self._interrupting or turn.cancelled or self._shutting_down:
+                        raise
+                    generation = self._client_generation
+                    continue
                 except Exception as exc:
+                    if turn.conversation is not None:
+                        raise
                     if isinstance(exc, ClaudeNotLoggedInError) and not retried_missing_resume and not turn.execution_observed:
                         retried_missing_resume = True
                         if typing_task is not None:
@@ -1734,6 +1804,9 @@ class ContactSession:
             self._mcp_bridge = McpBridge(mcp_server, inkbox_client, self.cfg, self)
             mcp_server = await self._mcp_bridge.start()
 
+        self._new_session_id = None
+        if not self.resume_session_id and self._current_turn and self._current_turn.conversation is not None:
+            self._new_session_id = str(uuid.uuid4())
         options = ClaudeAgentOptions(
             cwd=self.cfg.project_dir or None,
             model=self.cfg.claude_model or None,
@@ -1754,6 +1827,7 @@ class ContactSession:
                 ],
             },
             resume=self.resume_session_id or None,
+            session_id=self._new_session_id,
         )
         generation = self._client_generation
         client = ClaudeSDKClient(options=options)

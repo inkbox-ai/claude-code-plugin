@@ -826,6 +826,28 @@ def test_turn_failure_sends_actionable_notice_and_closes_client():
     asyncio.run(scenario())
 
 
+def test_turn_and_notice_failure_logs_exclude_identifiers_and_exceptions(caplog):
+    async def scenario():
+        session = make_session([])
+
+        async def fail(_turn):
+            raise ValueError("synthetic sensitive request")
+
+        async def fail_notice(*args):
+            raise RuntimeError("synthetic sensitive delivery")
+
+        session._run_turn = fail
+        session.send_fn = fail_notice
+        await session._queue.put(_Turn(text="synthetic sensitive message"))
+        await session._drain()
+
+    asyncio.run(scenario())
+    assert "synthetic sensitive" not in caplog.text
+    assert "contact-1" not in caplog.text
+    assert "Turn failed" in caplog.messages
+    assert "Could not send the error notice" in caplog.messages
+
+
 def test_missing_resume_notice_mentions_stale_session():
     notice = sessions_mod._turn_error_notice(
         RuntimeError("No conversation found with session ID: old-session")

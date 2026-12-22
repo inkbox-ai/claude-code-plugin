@@ -9,6 +9,28 @@ permissions:
   contents: read
 
 jobs:
+  conversation-sdk:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: inkbox-ai/inkbox
+          ref: d12ab833f0cf8862fa4a150e511618073ae701da
+          path: conversation-sdk
+          sparse-checkout: sdk/python
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v8.1.0
+      - name: Exercise conversation recovery with the pinned SDK
+        run: |
+          tests/ci/retry_install.sh uv pip install --system -e . ./conversation-sdk/sdk/python pytest
+          python -c "from inkbox.conversation_delivery import run_isolated"
+          python -m pytest -q tests/test_conversation.py
+
   # Offline tests exercise SDK pagination with a mocked transport.
   unit:
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -29,7 +51,7 @@ jobs:
           version: "latest"
 
       - name: Install test deps
-        run: tests/ci/retry_install.sh uv pip install --system pytest httpx aiohttp segno "psutil>=5.9,<8" "audioop-lts>=0.2.1; python_version >= '3.13'" claude-agent-sdk "inkbox==0.7.54"
+        run: tests/ci/retry_install.sh uv pip install --system pytest httpx aiohttp segno "psutil>=5.9,<8" "audioop-lts>=0.2.1; python_version >= '3.13'" claude-agent-sdk "inkbox==0.7.63"
 
       - name: Verify locked installation outside the checkout
         env:
@@ -70,7 +92,7 @@ jobs:
       - name: Install bridge + latest SDK
         run: |
           tests/ci/retry_install.sh uv pip install --system \
-            -e . "inkbox==0.7.54" pytest
+            -e . "inkbox==0.7.63" pytest
           tests/ci/retry_install.sh uv pip install --system -U claude-agent-sdk
 
       - name: Install latest Claude Code CLI
@@ -118,8 +140,8 @@ jobs:
         run: tests/ci/retry_install.sh npm install -g @anthropic-ai/claude-code
       - name: Install compatible public SDK contract
         run: |
-          tests/ci/retry_install.sh uv pip install --system -e . pytest httpx "inkbox==0.7.54"
-          tests/ci/retry_install.sh uv pip install --system --reinstall-package inkbox "inkbox==0.7.54"
+          tests/ci/retry_install.sh uv pip install --system -e . pytest httpx "inkbox==0.7.63"
+          tests/ci/retry_install.sh uv pip install --system --reinstall-package inkbox "inkbox==0.7.63"
       - name: Full offline suite with group-capable SDK
         run: pytest -q --ignore=tests/contract --ignore=tests/live
       - name: Native host contracts with compatible SDK

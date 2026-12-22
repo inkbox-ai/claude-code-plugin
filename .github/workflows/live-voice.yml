@@ -33,6 +33,9 @@ jobs:
       fail-fast: false
       matrix:
         scenario: [inbound_inkbox, outbound_realtime, outbound_hosted]
+        # Hosted calls depend on the live Voice AI and post-call action service.
+        # Keep this diagnostic on scheduled and manually launched runs.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"scenario":"outbound_hosted"}]' || '[]') }}
     env:
       INKBOX_API_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_API_KEY }}
       INKBOX_VOICEMAIL_DETECTION: "disabled"
@@ -65,7 +68,7 @@ jobs:
         run: |
           tests/ci/retry_install.sh uv pip install --system \
             \
-            -e . "inkbox==0.7.54" pytest fastapi 'uvicorn[standard]'
+            -e . "inkbox==0.7.63" pytest fastapi 'uvicorn[standard]'
 
       - name: Install Claude Code CLI
         run: tests/ci/retry_install.sh npm install -g @anthropic-ai/claude-code
