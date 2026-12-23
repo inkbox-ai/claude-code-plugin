@@ -147,6 +147,7 @@ class _Turn:
     attempts: int = 0
     burst_source_count: int = 1
     burst_text_chars: int = 0
+    inbound_email_id: Optional[str] = None
     saved_reply: Optional[str] = None
     cancelled: bool = False
     fail_on_error: bool = False
@@ -598,6 +599,7 @@ class ContactSession:
         await self.notify_activity(mode, meta, "accepted")
         await self._queue.put(_Turn(
             text=frame_inbound(mode, meta, text), mode=mode, reply_meta=meta,
+            inbound_email_id=meta.get("message_id") if mode == "email" else None,
             queued_at=time.monotonic(), burst_text_chars=len(text),
             conversation=conversation, fail_on_error=conversation is not None,
         ))
@@ -1186,13 +1188,19 @@ class ContactSession:
         _context: Any,
     ) -> Dict[str, Any]:
         """Observe A2A activity without giving delegated uploads a later turn's owner."""
+        decision = {}
         if self._mcp_bridge is not None and str(hook_input.get("tool_name") or "").startswith("mcp__inkbox__"):
             from inkbox.remote_mcp import RemoteToolError
+            from .schedule_context import CREATE
             try:
                 self._mcp_bridge.bind(hook_input, _tool_use_id)
-            except RemoteToolError:
+                if hook_input["tool_name"] == "mcp__inkbox__" + CREATE:
+                    decision = await self._mcp_bridge.prepare_schedule(hook_input, _tool_use_id)
+            except RemoteToolError as exc:
+                if isinstance(_tool_use_id, str):
+                    self._mcp_bridge.calls.pop(_tool_use_id, None)
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": "The tool call no longer belongs to an active turn."}}
+                    "permissionDecisionReason": str(exc)}}
         if (str(hook_input.get("tool_name") or "").removeprefix("mcp__inkbox__") == "inkbox_slack_upload_file"
                 and hook_input.get("agent_id")):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -1204,7 +1212,7 @@ class ContactSession:
                 str(a2a_context.get("task_id") or ""),
                 str(hook_input.get("tool_name") or ""),
             )
-        return {}
+        return decision
 
     def mark_tool_failure(self, mode: str, target: str, error: Any) -> None:
         """Record a failed host-native tool attempt without retaining its payload."""
