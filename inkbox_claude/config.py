@@ -61,11 +61,61 @@ def managed_model_env(model: str) -> dict[str, str]:
                        and row.get("provider") == "anthropic" and row.get("protocol") == "messages"
                        for row in routes)):
         raise ValueError("Managed Messages authorization required")
-    return {name: model for name in (
+    env = {name: model for name in (
         "CLAUDE_MODEL", "ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-        "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+        "CLAUDE_CODE_AUTO_MODE_MODEL", "CLAUDE_CODE_BG_CLASSIFIER_MODEL",
     )}
+    # The SDK overlays this on the process environment. Keep the launcher's
+    # Messages endpoint and API key, and clear inherited alternate transports.
+    env.update({
+        "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+        "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+        "CLAUDE_CODE_NO_MODEL_FALLBACK": "1",
+        # CLI allowlists match model prefixes (including dated variants).
+        # Pin the exact catalog ID on the outgoing Messages request too.
+        "CLAUDE_CODE_EXTRA_BODY": json.dumps({"model": model}),
+        "ANTHROPIC_CUSTOM_HEADERS": "",
+        "ANTHROPIC_AUTH_TOKEN": "",
+        "ANTHROPIC_UNIX_SOCKET": "",
+        "CLAUDE_CODE_OAUTH_TOKEN": "",
+        "CLAUDE_CODE_HOST_AUTH_ENV_VAR": "",
+        "CLAUDE_CODE_HOST_CREDS_FILE": "",
+    })
+    for provider in ("BEDROCK", "VERTEX", "FOUNDRY", "MANTLE", "GATEWAY",
+                     "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD"):
+        env[f"CLAUDE_CODE_USE_{provider}"] = "0"
+    return env
+
+
+def managed_model_options(model: str) -> dict[str, Any]:
+    """Apply the native model policy without disabling workspace discovery."""
+    env = managed_model_env(model)
+    if not env:
+        return {}
+    if not os.getenv("ANTHROPIC_BASE_URL") or not os.getenv("ANTHROPIC_API_KEY"):
+        raise ValueError("Managed Messages endpoint and API key required")
+    # Provider management filters settings-sourced credentials and endpoints.
+    # The CLI also needs a policy-tier allowlist for skill model overrides,
+    # and flag settings to prevent env from rewriting the final request body.
+    # Neither command-line argument may contain the launcher's credentials.
+    return {
+        "env": env,
+        "extra_args": {"managed-settings": json.dumps({
+            "model": model,
+            "availableModels": [model],
+            "enforceAvailableModels": True,
+            "fallbackModel": [],
+        })},
+        "settings": json.dumps({
+            "apiKeyHelper": "",
+            "env": {name: env[name] for name in (
+                "CLAUDE_CODE_EXTRA_BODY", "CLAUDE_CODE_NO_MODEL_FALLBACK",
+            )},
+        }),
+    }
 
 
 def call_contexts_dir() -> Path:

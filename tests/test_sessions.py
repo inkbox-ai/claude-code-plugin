@@ -1316,13 +1316,14 @@ def test_webhook_observations_follow_one_queued_turn(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_hosted_events_pin_auxiliary_models_and_ignore_local_settings(monkeypatch):
+def test_hosted_events_pin_models_and_keep_workspace_settings(monkeypatch):
     model = "claude-sonnet-5-6"
     monkeypatch.setenv("COMPUTERS_MODEL_ROUTES", json.dumps([{
         "id": model, "provider": "anthropic", "protocol": "messages",
         "context_window": 200000, "max_output_tokens": 16384,
     }]))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-event-only")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("CLAUDE_CODE_SUBAGENT_MODEL", "stale")
     captured = []
 
@@ -1344,10 +1345,37 @@ def test_hosted_events_pin_auxiliary_models_and_ignore_local_settings(monkeypatc
         await session._ensure_client()
         options, = captured
         assert options.model == model
-        assert options.setting_sources == []
+        assert options.setting_sources == ["user", "project"]
+        policy = json.loads(options.extra_args["managed-settings"])
+        assert policy["availableModels"] == [model] and policy["enforceAvailableModels"]
+        assert "synthetic-event-only" not in options.settings + str(options.extra_args)
+        assert options.env["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"] == "1"
+        assert options.env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] == "1"
+        assert options.env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == model
         assert options.env["CLAUDE_CODE_SUBAGENT_MODEL"] == model
         assert options.env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == model
         assert "ANTHROPIC_API_KEY" not in options.env
         assert os.environ["CLAUDE_CODE_SUBAGENT_MODEL"] == "stale"
 
+        monkeypatch.delenv("COMPUTERS_MODEL_ROUTES")
+        await make_session([])._ensure_client()
+        standalone = captured[-1]
+        assert standalone.setting_sources == ["user", "project"]
+        assert not standalone.env and not standalone.extra_args and standalone.settings is None
+
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("missing", ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"])
+def test_managed_session_requires_host_credentials_before_loading_settings(monkeypatch, missing):
+    model = "claude-sonnet-5-6"
+    monkeypatch.setenv("COMPUTERS_MODEL_ROUTES", json.dumps([{
+        "id": model, "provider": "anthropic", "protocol": "messages",
+    }]))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-event-only")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+    monkeypatch.delenv(missing)
+    session = make_session([])
+    session.cfg.claude_model = model
+    with pytest.raises(ValueError, match="Managed Messages endpoint"):
+        asyncio.run(session._ensure_client())

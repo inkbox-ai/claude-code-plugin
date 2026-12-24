@@ -147,12 +147,15 @@ async def build_a2a_progress_update(
         "Previous update:\n"
         f"{str(previous_update or '')[:A2A_PROGRESS_MAX_TEXT_CHARS]}"
     )
-    from .config import managed_model_env
+    from .config import managed_model_options
 
-    model_env = managed_model_env(model)
+    model_options = managed_model_options(model)
+    if model_options:
+        # A tool-free progress summary should not run workspace hooks.
+        model_options["setting_sources"] = []
     options = ClaudeAgentOptions(
         cwd=project_dir or None,
-        **({"env": model_env, "setting_sources": []} if model_env else {}),
+        **model_options,
         model=model or None,
         tools=[],
         allowed_tools=[],

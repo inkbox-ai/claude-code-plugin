@@ -741,6 +741,8 @@ def test_a2a_progress_summary_allows_nonterminal_status_words():
 def test_a2a_progress_summary_uses_tool_free_side_turn(monkeypatch, model):
     captured = {}
     if model:
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-progress-only")
         monkeypatch.setenv("COMPUTERS_MODEL_ROUTES", json.dumps([{
             "id": model, "provider": "anthropic", "protocol": "messages",
             "context_window": 200000, "max_output_tokens": 16384,
@@ -786,6 +788,7 @@ def test_a2a_progress_summary_uses_tool_free_side_turn(monkeypatch, model):
     if model:
         assert captured["options"]["setting_sources"] == []
         assert captured["options"]["env"]["ANTHROPIC_MODEL"] == model
+        assert json.loads(captured["options"]["extra_args"]["managed-settings"])["availableModels"] == [model]
     else:
         assert "setting_sources" not in captured["options"]
     assert captured["options"]["tools"] == []
