@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.40 (unreleased)
+
+- Keep the original reply address for reminders scheduled from a direct email. Use the selected model for each hosted turn.
+
 ## 0.2.39 (unreleased)
 
 - Use the shared SDK to validate conversation deliveries and prepare temporary context.
