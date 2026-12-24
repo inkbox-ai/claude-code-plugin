@@ -1314,3 +1314,40 @@ def test_webhook_observations_follow_one_queued_turn(monkeypatch):
         assert second.tool_requests == second.tool_successes == 0
 
     asyncio.run(scenario())
+
+
+def test_hosted_events_pin_auxiliary_models_and_ignore_local_settings(monkeypatch):
+    model = "claude-sonnet-5-6"
+    monkeypatch.setenv("COMPUTERS_MODEL_ROUTES", json.dumps([{
+        "id": model, "provider": "anthropic", "protocol": "messages",
+        "context_window": 200000, "max_output_tokens": 16384,
+    }]))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-event-only")
+    monkeypatch.setenv("CLAUDE_CODE_SUBAGENT_MODEL", "stale")
+    captured = []
+
+    class Client:
+        def __init__(self, *, options):
+            captured.append(options)
+
+        async def connect(self):
+            pass
+
+    monkeypatch.setattr(sessions_mod, "ClaudeSDKClient", Client)
+
+    async def scenario():
+        session = make_session([])
+        session.cfg.claude_model = "claude-opus-5-5"
+        with pytest.raises(ValueError, match="Messages authorization"):
+            await session._ensure_client()
+        session.cfg.claude_model = model
+        await session._ensure_client()
+        options, = captured
+        assert options.model == model
+        assert options.setting_sources == []
+        assert options.env["CLAUDE_CODE_SUBAGENT_MODEL"] == model
+        assert options.env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == model
+        assert "ANTHROPIC_API_KEY" not in options.env
+        assert os.environ["CLAUDE_CODE_SUBAGENT_MODEL"] == "stale"
+
+    asyncio.run(scenario())

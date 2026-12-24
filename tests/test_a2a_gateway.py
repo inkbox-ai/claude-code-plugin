@@ -737,8 +737,14 @@ def test_a2a_progress_summary_allows_nonterminal_status_words():
         assert progress_mod._clean_update(update, ["run_tests"]) == update
 
 
-def test_a2a_progress_summary_uses_tool_free_side_turn(monkeypatch):
+@pytest.mark.parametrize("model", ["", "claude-opus-5-6"])
+def test_a2a_progress_summary_uses_tool_free_side_turn(monkeypatch, model):
     captured = {}
+    if model:
+        monkeypatch.setenv("COMPUTERS_MODEL_ROUTES", json.dumps([{
+            "id": model, "provider": "anthropic", "protocol": "messages",
+            "context_window": 200000, "max_output_tokens": 16384,
+        }]))
 
     class FakeResult:
         def __init__(self):
@@ -770,12 +776,18 @@ def test_a2a_progress_summary_uses_tool_free_side_turn(monkeypatch):
 
     update = asyncio.run(progress_mod.build_a2a_progress_update(
         task_text="Inspect the calculation.",
+        model=model,
         tool_names=["read_file"],
         previous_update="I'm checking the request.",
         project_dir="/tmp",
     ))
 
     assert update == "I'm reviewing the requested calculation."
+    if model:
+        assert captured["options"]["setting_sources"] == []
+        assert captured["options"]["env"]["ANTHROPIC_MODEL"] == model
+    else:
+        assert "setting_sources" not in captured["options"]
     assert captured["options"]["tools"] == []
     assert captured["options"]["allowed_tools"] == []
     assert captured["options"]["max_turns"] == 1

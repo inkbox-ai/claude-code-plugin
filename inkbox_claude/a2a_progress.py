@@ -147,8 +147,12 @@ async def build_a2a_progress_update(
         "Previous update:\n"
         f"{str(previous_update or '')[:A2A_PROGRESS_MAX_TEXT_CHARS]}"
     )
+    from .config import managed_model_env
+
+    model_env = managed_model_env(model)
     options = ClaudeAgentOptions(
         cwd=project_dir or None,
+        **({"env": model_env, "setting_sources": []} if model_env else {}),
         model=model or None,
         tools=[],
         allowed_tools=[],

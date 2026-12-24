@@ -65,7 +65,7 @@ except ImportError:  # pragma: no cover - doctor reports this cleanly
 
 try:
     from .a2a_progress import observe_a2a_tool_start
-    from .config import BridgeConfig
+    from .config import BridgeConfig, managed_model_env
     from .escalation import (
         PendingInteraction,
         format_permission_request,
@@ -76,7 +76,7 @@ try:
     from .prompts import build_channel_prompt, frame_inbound, mentions_agent
 except ImportError:  # pragma: no cover - direct local import/test fallback
     from a2a_progress import observe_a2a_tool_start
-    from config import BridgeConfig
+    from config import BridgeConfig, managed_model_env
     from escalation import (
         PendingInteraction,
         format_permission_request,
@@ -1805,6 +1805,7 @@ class ContactSession:
         if self.system_prompt_extra:
             prompt_append = f"{prompt_append}\n\n{self.system_prompt_extra}"
 
+        model_env = managed_model_env(self.cfg.claude_model)
         mcp_server = self.mcp_server
         inkbox_client = getattr(mcp_server.get("instance"), "_inkbox_client", None) if isinstance(mcp_server, dict) else None
         if inkbox_client is not None:
@@ -1817,13 +1818,14 @@ class ContactSession:
             self._new_session_id = str(uuid.uuid4())
         options = ClaudeAgentOptions(
             cwd=self.cfg.project_dir or None,
+            env=model_env,
             model=self.cfg.claude_model or None,
             system_prompt={
                 "type": "preset",
                 "preset": "claude_code",
                 "append": prompt_append,
             },
-            setting_sources=["user", "project"],
+            setting_sources=[] if model_env else ["user", "project"],
             # Read-only tools and our own Inkbox tools run without a text;
             # everything else lands in _can_use_tool and escalates.
             allowed_tools=list(self.cfg.auto_allowed_tools) + list(self.mcp_tool_names),

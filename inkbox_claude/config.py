@@ -51,6 +51,23 @@ DEFAULT_AUTO_ALLOWED_TOOLS = [
 ]
 
 
+def managed_model_env(model: str) -> dict[str, str]:
+    """Keep native subagents and small auxiliary calls on the admitted Messages route."""
+    if "COMPUTERS_MODEL_ROUTES" not in os.environ:
+        return {}
+    routes = json.loads(os.environ["COMPUTERS_MODEL_ROUTES"])
+    if (not isinstance(model, str) or not model or not isinstance(routes, list)
+            or not any(isinstance(row, dict) and row.get("id") == model
+                       and row.get("provider") == "anthropic" and row.get("protocol") == "messages"
+                       for row in routes)):
+        raise ValueError("Managed Messages authorization required")
+    return {name: model for name in (
+        "CLAUDE_MODEL", "ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+    )}
+
+
 def call_contexts_dir() -> Path:
     """Directory where ``inkbox_place_call`` stashes per-call context."""
     root = Path(os.getenv("INKBOX_CLAUDE_HOME") or (Path.home() / ".inkbox-claude"))
