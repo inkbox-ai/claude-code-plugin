@@ -410,6 +410,13 @@ Companion context.
 
 ## Config reference
 
+Managed gateway sessions load Claude Code user and project instructions,
+skills, hooks, and permission rules. The host supplies the Messages endpoint,
+API key, and selected model. Workspace provider settings, credential helpers,
+skill model preferences, and model fallbacks cannot select a different route.
+Use trusted workspaces because hooks can execute commands. Tool-free progress
+summaries run without user or project settings.
+
 | Env var | Required | Default | Description |
 |---|---|---|---|
 | `INKBOX_API_KEY` | yes | - | Agent-scoped Inkbox API key. |

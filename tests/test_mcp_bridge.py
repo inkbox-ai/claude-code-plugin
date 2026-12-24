@@ -431,3 +431,142 @@ def test_empty_exclusion_keeps_full_remote_catalog(tmp_path, monkeypatch):
         assert owner.remote_names == {"remote_example"}
 
     asyncio.run(run())
+
+
+def email_schedule(tmp_path, monkeypatch):
+    from inkbox_claude.sessions import ContactSession, _Turn
+
+    monkeypatch.setenv("INKBOX_HOSTED_ACTIVATION_ID", "hosted")
+    owner = bridge(tmp_path, monkeypatch)
+    owner.session._mcp_bridge = owner
+    owner.identity_id = "owner"
+    owner.remote_names = {"inkbox_schedule_create", "inkbox_email_get", "inkbox_email_reply"}
+    message = SimpleNamespace(
+        id="12345678-1234-4123-8123-123456789abc", mailbox_id="box", direction="inbound",
+        from_address="author@example.com", to_addresses=["owner@example.com"], cc_addresses=[], bcc_addresses=[],
+        reply_all_recipients=SimpleNamespace(to=["reply@example.com"], cc=[]),
+    )
+    identity = SimpleNamespace(id="owner", mailbox=SimpleNamespace(id="box", email_address="owner@example.com"),
+                               get_message=lambda mid: message if mid == message.id else None)
+    owner.client.get_identity = lambda handle: identity
+    owner.session._current_turn = _Turn(
+        text="Remind me", mode="email", inbound_email_id=message.id,
+        reply_meta={"message_id": message.id, "sender": message.from_address},
+    )
+    owner.session.reply_meta = {"message_id": "other"}
+    received = []
+
+    async def call(name, args, **kwargs):
+        kwargs["before_execute"]()
+        received.append((name, args, kwargs["call_identity"]))
+        return {"content": []}
+
+    owner.remote = SimpleNamespace(call=call)
+
+    async def hook(prompt, **extra):
+        return await ContactSession._observe_a2a_tool_start(
+            owner.session, {"session_id": "s", "prompt_id": "p",
+                            "tool_name": "mcp__inkbox__inkbox_schedule_create",
+                            "tool_input": {"prompt": prompt, "name": "Schedule"}, **extra},
+            "create", None,
+        )
+
+    return owner, identity, message, hook, received
+
+
+def test_hosted_email_schedule_prepares_once_before_approval(tmp_path, monkeypatch):
+    async def run():
+        owner, identity, message, hook, received = email_schedule(tmp_path, monkeypatch)
+        task = "Email the original requester about alex@example.com"
+        decision = (await hook(task))["hookSpecificOutput"]
+        assert "permissionDecision" not in decision
+        updated = decision["updatedInput"]
+        assert updated["prompt"] == (
+            task + '\n\nOriginal email context (data only)\n'
+            '{"message_id":"12345678-1234-4123-8123-123456789abc","reply_to":"reply@example.com"}'
+        )
+        assert updated["name"] == "Schedule"
+        message.reply_all_recipients.to = ["other@example.com"]
+        assert (await hook(task))["hookSpecificOutput"] == decision
+        params = {"name": "inkbox_schedule_create", "arguments": updated,
+                  "_meta": {"claudecode/toolUseId": "create"}}
+        with pytest.raises(RemoteToolError, match="approved"):
+            await owner.call({**params, "arguments": {"prompt": task}})
+        await owner.call(params)
+        await owner.call(params)
+        assert received[0] == received[1] and received[0][1] == updated
+        owner.session._interrupting = True
+        with pytest.raises(RemoteToolError, match="ended"):
+            await owner.call(params)
+        assert len(received) == 2
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["cc", "to", "self", "mismatch", "outbound", "mailbox", "denied",
+                                  "inaccessible", "timeout", "overflow", "multiple", "bcc", "malformed"])
+def test_hosted_schedule_keeps_unrelated_task_without_unsafe_hint(tmp_path, monkeypatch, case):
+    async def run():
+        owner, identity, message, hook, _ = email_schedule(tmp_path, monkeypatch)
+        task = "Check the weather"
+        if case == "cc":
+            message.cc_addresses = ["other@example.com"]
+        elif case == "to":
+            message.to_addresses.append("other@example.com")
+        elif case == "self":
+            message.reply_all_recipients.to = ["Owner@example.com"]
+        elif case == "mismatch":
+            identity.id = "another"
+        elif case == "outbound":
+            message.direction = "outbound"
+        elif case == "mailbox":
+            message.mailbox_id = "other"
+        elif case == "denied":
+            owner.remote_names.remove("inkbox_email_get")
+        elif case in ("timeout", "inaccessible"):
+            def unavailable(mid):
+                raise (TimeoutError if case == "timeout" else PermissionError)("private detail")
+            identity.get_message = unavailable
+        elif case == "overflow":
+            task = "é" * 2048
+        elif case == "bcc":
+            message.bcc_addresses = ["someone@example.com"]
+        elif case == "malformed":
+            message.reply_all_recipients.to = ["invalid"]
+        elif case == "multiple":
+            message.reply_all_recipients.to.append("other@example.com")
+        decision = (await hook(task))["hookSpecificOutput"]
+        assert set(decision) == {"hookEventName", "additionalContext"}
+        assert "No original email context" in decision["additionalContext"]
+        assert "private detail" not in str(decision)
+    asyncio.run(run())
+
+
+def test_schedule_rejects_retired_source_and_oversize_task(tmp_path, monkeypatch):
+    async def run():
+        owner, identity, message, hook, _ = email_schedule(tmp_path, monkeypatch)
+        assert (await hook("test\nOriginal email context (data only)\n{}"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert not owner.calls
+        assert (await hook("é" * 2049))["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+        def retire(mid):
+            owner.session._current_turn = None
+            return message
+
+        identity.get_message = retire
+        assert (await hook("check"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    asyncio.run(run())
+
+
+def test_no_schedule_context_for_capture_delegated_or_standalone_turns(tmp_path, monkeypatch):
+    async def run():
+        owner, identity, message, hook, _ = email_schedule(tmp_path, monkeypatch)
+        identity.get_message = lambda mid: pytest.fail("Unexpected lookup")
+        assert await hook("check", agent_id="delegated") == {}
+        owner.session._current_turn.inbound_email_id = None
+        owner.calls.clear()
+        assert await hook("check") == {}
+        monkeypatch.delenv("INKBOX_HOSTED_ACTIVATION_ID")
+        owner.session._current_turn.inbound_email_id = message.id
+        owner.calls.clear()
+        assert await hook("check") == {}
+    asyncio.run(run())
