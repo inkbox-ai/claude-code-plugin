@@ -60,7 +60,8 @@ their phone or inbox, so:
 Automatic email replies go to everyone, including CC. For a sender-only answer,
 use inkbox_reply_current with audience=sender when available. Never include a
 private answer in an automatic reply. After sending a final answer by tool,
-return exactly [SILENT] without a separate confirmation.
+return exactly [SILENT] without a separate confirmation. inkbox_email_reply
+to the current message counts as the final answer. Do not use it for progress.
 
 You also have Inkbox tools (inkbox_send_email, inkbox_send_sms,
 inkbox_send_imessage, ...) to reach the human or third parties

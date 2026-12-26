@@ -289,21 +289,40 @@ class McpBridge:
             diagnostics["stage"] = "remote_preflight"
             turn = self.session._current_turn
             tool = COMPATIBILITY_NAMES.get(name, name)
-            result = await self.remote.call(
-                tool,
-                converted,
-                call_identity=operation_id,
-                journal_path=journal,
-                before_execute=before_execute,
+            source = (
+                terminal_reply.source(turn.mode, turn.reply_meta)
+                if tool == "inkbox_email_reply" and turn.mode == "email" else None
             )
-            # A direct reply to this message must not be followed by an automatic reply-all.
-            if tool == "inkbox_email_reply" and turn is self.session._current_turn and not result.get("isError"):
-                source = terminal_reply.source(turn.mode, turn.reply_meta)
+            current_reply = (
+                source and source["channel"] == "email"
+                and converted.get("message_id") == source["source_id"]
+            )
+            submitted = False
+
+            def before_submit():
+                nonlocal submitted
+                validate()
+                submitted = True
+
+            try:
+                result = await self.remote.call(
+                    tool,
+                    converted,
+                    call_identity=operation_id,
+                    journal_path=journal,
+                    before_execute=before_execute,
+                    before_submit=before_submit if current_reply else None,
+                )
+            except (Exception, asyncio.CancelledError):
+                # Loss of the receipt does not mean the reply failed to reach its destination.
+                if current_reply and submitted and turn is self.session._current_turn:
+                    self.session._current_channel_tool_delivery = True
+                raise
+            if current_reply and turn is self.session._current_turn:
                 receipt = result.get("structuredContent")
-                if (source and source["channel"] == "email"
-                        and converted.get("message_id") == source["source_id"]
-                        and isinstance(receipt, dict) and receipt.get("id")
-                        and receipt.get("direction") == "outbound" and not receipt.get("is_blocked")):
+                blocked = isinstance(receipt, dict) and receipt.get("is_blocked")
+                accepted = isinstance(receipt, dict) and receipt.get("id") and receipt.get("direction") == "outbound"
+                if not blocked and not result.get("isError") and (accepted or submitted):
                     self.session._current_channel_tool_delivery = True
             return result
         diagnostics["stage"] = "local_request"

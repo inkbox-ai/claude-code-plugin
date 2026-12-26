@@ -444,6 +444,8 @@ def test_confirmed_reply_to_current_email_suppresses_automatic_copy(tmp_path, mo
 
         async def call(name, args, **kwargs):
             kwargs["before_execute"]()
+            if kwargs["before_submit"]:
+                kwargs["before_submit"]()
             return {"structuredContent": {"id": "sent", "direction": "outbound", "is_blocked": blocked}}
 
         owner.remote = SimpleNamespace(call=call)
@@ -452,5 +454,29 @@ def test_confirmed_reply_to_current_email_suppresses_automatic_copy(tmp_path, mo
         await owner.call({"name": "inkbox_email_reply", "arguments": {"message_id": parent},
                           "_meta": {"claudecode/toolUseId": "reply"}})
         assert owner.session._current_channel_tool_delivery is suppress
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("submitted", [True, False])
+def test_lost_direct_reply_only_withholds_followup_after_submission(tmp_path, monkeypatch, submitted):
+    async def run():
+        owner = bridge(tmp_path, monkeypatch)
+        owner.session._current_turn = SimpleNamespace(mode="email", reply_meta={"message_id": "current"})
+        owner.session._current_channel_tool_delivery = False
+
+        async def call(name, args, **kwargs):
+            kwargs["before_execute"]()
+            if submitted:
+                kwargs["before_submit"]()
+            raise TimeoutError()
+
+        owner.remote = SimpleNamespace(call=call)
+        owner.remote_names = {"inkbox_email_reply"}
+        owner.bind({"session_id": "session", "prompt_id": "prompt", "tool_name": "mcp__inkbox__inkbox_email_reply"}, "reply")
+        with pytest.raises(TimeoutError):
+            await owner.call({"name": "inkbox_email_reply", "arguments": {"message_id": "current"},
+                              "_meta": {"claudecode/toolUseId": "reply"}})
+        assert owner.session._current_channel_tool_delivery is submitted
 
     asyncio.run(run())
