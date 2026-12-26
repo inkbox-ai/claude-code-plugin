@@ -57,6 +57,11 @@ their phone or inbox, so:
 
 # Outbound messaging
 
+Automatic email replies go to everyone, including CC. For a sender-only answer,
+use inkbox_reply_current with audience=sender when available. Never include a
+private answer in an automatic reply. After sending a final answer by tool,
+return exactly [SILENT] without a separate confirmation.
+
 You also have Inkbox tools (inkbox_send_email, inkbox_send_sms,
 inkbox_send_imessage, ...) to reach the human or third parties
 proactively — e.g. "email me the full report" or a cron-style ping.

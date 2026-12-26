@@ -431,3 +431,26 @@ def test_empty_exclusion_keeps_full_remote_catalog(tmp_path, monkeypatch):
         assert owner.remote_names == {"remote_example"}
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("parent, blocked, suppress", [
+    ("current", False, True), ("earlier", False, False), ("current", True, False),
+])
+def test_confirmed_reply_to_current_email_suppresses_automatic_copy(tmp_path, monkeypatch, parent, blocked, suppress):
+    async def run():
+        owner = bridge(tmp_path, monkeypatch)
+        owner.session._current_turn = SimpleNamespace(mode="email", reply_meta={"message_id": "current"})
+        owner.session._current_channel_tool_delivery = False
+
+        async def call(name, args, **kwargs):
+            kwargs["before_execute"]()
+            return {"structuredContent": {"id": "sent", "direction": "outbound", "is_blocked": blocked}}
+
+        owner.remote = SimpleNamespace(call=call)
+        owner.remote_names = {"inkbox_email_reply"}
+        owner.bind({"session_id": "session", "prompt_id": "prompt", "tool_name": "mcp__inkbox__inkbox_email_reply"}, "reply")
+        await owner.call({"name": "inkbox_email_reply", "arguments": {"message_id": parent},
+                          "_meta": {"claudecode/toolUseId": "reply"}})
+        assert owner.session._current_channel_tool_delivery is suppress
+
+    asyncio.run(run())

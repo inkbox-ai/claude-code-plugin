@@ -287,13 +287,25 @@ class McpBridge:
                 diagnostics["stage"] = "remote_request"
 
             diagnostics["stage"] = "remote_preflight"
-            return await self.remote.call(
-                COMPATIBILITY_NAMES.get(name, name),
+            turn = self.session._current_turn
+            tool = COMPATIBILITY_NAMES.get(name, name)
+            result = await self.remote.call(
+                tool,
                 converted,
                 call_identity=operation_id,
                 journal_path=journal,
                 before_execute=before_execute,
             )
+            # A direct reply to this message must not be followed by an automatic reply-all.
+            if tool == "inkbox_email_reply" and turn is self.session._current_turn and not result.get("isError"):
+                source = terminal_reply.source(turn.mode, turn.reply_meta)
+                receipt = result.get("structuredContent")
+                if (source and source["channel"] == "email"
+                        and converted.get("message_id") == source["source_id"]
+                        and isinstance(receipt, dict) and receipt.get("id")
+                        and receipt.get("direction") == "outbound" and not receipt.get("is_blocked")):
+                    self.session._current_channel_tool_delivery = True
+            return result
         diagnostics["stage"] = "local_request"
         from .tools import A2A_TURN_CONTEXT, CURRENT_SESSION
 
