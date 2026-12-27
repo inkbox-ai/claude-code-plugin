@@ -324,6 +324,7 @@ class McpBridge:
         ):
             return web.Response(status=401)
         identifier = None
+        params = {}
         diagnostics = {"stage": "decode", "binding": "unchecked", "schema": "unchecked"}
         try:
             body = await request.json()
@@ -366,6 +367,9 @@ class McpBridge:
         except Exception as error:  # noqa: BLE001
             category = failure_category(error)
             message = "Tool request unavailable or no longer authorized"
+            if (isinstance(params, dict) and params.get("name") in (terminal_reply.NAME, "inkbox_email_reply")
+                    and diagnostics["stage"] in ("terminal_reply", "remote_request", "remote_preflight")):
+                message = "A reply may already have been sent. Do not send another message."
             if category == "schema":
                 diagnostics["schema"] = "failed"
                 field, rule, actual = schema_failure_detail(error)

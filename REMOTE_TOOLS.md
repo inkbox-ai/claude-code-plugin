@@ -59,5 +59,6 @@ Omitting `audience` or choosing `"all"` keeps reply-all. Reuse the same text
 and audience on retry. Do not follow a final send with a separate confirmation.
 
 If a reply is explicitly rejected for a recipient mismatch, correct the recipients
-and retry. If delivery is uncertain, reconcile the original call before sending
-anything else. An earlier accepted reply never sends a second body.
+and retry. A rejected sender-only reply never becomes an automatic group reply.
+If delivery is uncertain, check the sent messages before taking further action.
+Retry state can expire. Never start a new send to resolve an unknown outcome. An earlier accepted reply never sends a second body.

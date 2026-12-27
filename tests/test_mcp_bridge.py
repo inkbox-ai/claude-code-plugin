@@ -475,3 +475,26 @@ def test_direct_reply_settles_current_email(tmp_path, monkeypatch, outcome, expe
         assert ContactSession._reply_settlement(owner.session, turn) == expected
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", ["inkbox_reply_current", "inkbox_email_reply"])
+def test_uncertain_reply_does_not_invite_fallback(tmp_path, monkeypatch, name):
+    import json
+
+    async def run():
+        owner = bridge(tmp_path, monkeypatch)
+
+        async def call(params, diagnostics):
+            diagnostics["stage"] = "remote_request"
+            raise RemoteToolError("private failure detail")
+
+        async def body():
+            return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
+
+        owner.call = call
+        response = await owner.handle(SimpleNamespace(headers={"Authorization": "Bearer " + owner.token}, json=body))
+        message = json.loads(response.text)["error"]["message"]
+        assert "Do not send another" in message
+        assert "private" not in message
+
+    asyncio.run(run())
