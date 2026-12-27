@@ -433,50 +433,45 @@ def test_empty_exclusion_keeps_full_remote_catalog(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("parent, blocked, suppress", [
-    ("current", False, True), ("earlier", False, False), ("current", True, False),
+@pytest.mark.parametrize("outcome, expected", [
+    ("accepted", "accepted"), ("earlier", None), ("blocked", "uncertain"),
+    ("timeout", "uncertain"), ("preflight", None), ("error_result", "uncertain"),
 ])
-def test_confirmed_reply_to_current_email_suppresses_automatic_copy(tmp_path, monkeypatch, parent, blocked, suppress):
+def test_direct_reply_settles_current_email(tmp_path, monkeypatch, outcome, expected):
+    from inkbox.remote_mcp import RemoteMcp
+    from inkbox_claude.sessions import ContactSession
+
     async def run():
         owner = bridge(tmp_path, monkeypatch)
-        owner.session._current_turn = SimpleNamespace(mode="email", reply_meta={"message_id": "current"})
-        owner.session._current_channel_tool_delivery = False
+        owner.session.chat_id = "chat"
+        owner.session._mcp_bridge = owner
+        turn = owner.session._current_turn = SimpleNamespace(mode="email", reply_meta={"message_id": "current"})
+        owner.remote = RemoteMcp(api_key="synthetic", base_url="https://example.test",
+                                 identity="example", journal_path=tmp_path / "calls.sqlite")
 
         async def call(name, args, **kwargs):
             kwargs["before_execute"]()
-            if kwargs["before_submit"]:
+            if outcome == "preflight":
+                raise TimeoutError()
+            if kwargs.get("before_submit"):
                 kwargs["before_submit"]()
-            return {"structuredContent": {"id": "sent", "direction": "outbound", "is_blocked": blocked}}
+            if outcome == "timeout":
+                raise TimeoutError()
+            if outcome == "error_result":
+                return {"isError": True, "content": []}
+            return {"structuredContent": {"id": "sent", "direction": "outbound", "is_blocked": outcome == "blocked"}}
 
-        owner.remote = SimpleNamespace(call=call)
+        owner.remote.call = call
         owner.remote_names = {"inkbox_email_reply"}
         owner.bind({"session_id": "session", "prompt_id": "prompt", "tool_name": "mcp__inkbox__inkbox_email_reply"}, "reply")
-        await owner.call({"name": "inkbox_email_reply", "arguments": {"message_id": parent},
-                          "_meta": {"claudecode/toolUseId": "reply"}})
-        assert owner.session._current_channel_tool_delivery is suppress
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("submitted", [True, False])
-def test_lost_direct_reply_only_withholds_followup_after_submission(tmp_path, monkeypatch, submitted):
-    async def run():
-        owner = bridge(tmp_path, monkeypatch)
-        owner.session._current_turn = SimpleNamespace(mode="email", reply_meta={"message_id": "current"})
-        owner.session._current_channel_tool_delivery = False
-
-        async def call(name, args, **kwargs):
-            kwargs["before_execute"]()
-            if submitted:
-                kwargs["before_submit"]()
-            raise TimeoutError()
-
-        owner.remote = SimpleNamespace(call=call)
-        owner.remote_names = {"inkbox_email_reply"}
-        owner.bind({"session_id": "session", "prompt_id": "prompt", "tool_name": "mcp__inkbox__inkbox_email_reply"}, "reply")
-        with pytest.raises(TimeoutError):
-            await owner.call({"name": "inkbox_email_reply", "arguments": {"message_id": "current"},
-                              "_meta": {"claudecode/toolUseId": "reply"}})
-        assert owner.session._current_channel_tool_delivery is submitted
+        parent = "earlier" if outcome == "earlier" else "current"
+        invocation = owner.call({"name": "inkbox_email_reply", "arguments": {"message_id": parent},
+                                 "_meta": {"claudecode/toolUseId": "reply"}})
+        if outcome in ("preflight", "timeout"):
+            with pytest.raises(TimeoutError):
+                await invocation
+        else:
+            await invocation
+        assert ContactSession._reply_settlement(owner.session, turn) == expected
 
     asyncio.run(run())

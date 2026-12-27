@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from uuid import UUID
 
 from inkbox.remote_mcp import RemoteToolError
 
@@ -91,6 +92,41 @@ def blocked(remote, bound, journal_path):
     return settlement(remote, bound, journal_path) is not None
 
 
+def current_email(bound, arguments):
+    if not bound or bound["channel"] != "email":
+        return False
+    parent = arguments.get("message_id")
+    if not isinstance(parent, str):
+        return False
+    try:
+        return UUID(parent) == UUID(bound["source_id"])
+    except ValueError:
+        return parent == bound["source_id"]
+
+
+async def direct_reply(remote, bound, arguments, path, validate, **options):
+    """Use the same final-reply receipt while retaining the native call's retry identity."""
+    journal = remote.terminal_replies(journal_path=path)
+    key = source_hash(bound)
+    operation = options["call_identity"]
+
+    def submit():
+        validate()
+        digest = hashlib.sha256(json.dumps(arguments, sort_keys=True).encode()).hexdigest()
+        journal.reserve(key, operation, digest)
+        journal.mark_submitted(key, operation)
+
+    result = await remote.call(
+        TOOLS["email"], arguments, before_execute=validate, before_submit=submit, **options
+    )
+    receipt = result.get("structuredContent")
+    if (not result.get("isError") and isinstance(receipt, dict)
+            and receipt.get("direction") == "outbound" and not receipt.get("is_blocked")
+            and isinstance(receipt.get("id"), str) and receipt["id"]):
+        journal.accept(key, operation, receipt["id"])
+    return result
+
+
 async def send(
     remote, client, identity_handle, bound, arguments, journal_path, validate
 ):
@@ -104,7 +140,7 @@ async def send(
             "This terminal reply needs an admitted message and nonempty text"
         )
     audience = arguments.get("audience", "all")
-    if audience not in ("all", "sender") or ("audience" in arguments and bound["channel"] != "email"):
+    if audience not in ("all", "sender") or (audience == "sender" and bound["channel"] != "email"):
         raise RemoteToolError("Choose all or sender for email replies only")
     sender_only = audience == "sender"
     text = arguments["text"]

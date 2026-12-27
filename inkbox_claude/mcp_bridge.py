@@ -287,44 +287,19 @@ class McpBridge:
                 diagnostics["stage"] = "remote_request"
 
             diagnostics["stage"] = "remote_preflight"
-            turn = self.session._current_turn
             tool = COMPATIBILITY_NAMES.get(name, name)
-            source = (
-                terminal_reply.source(turn.mode, turn.reply_meta)
-                if tool == "inkbox_email_reply" and turn.mode == "email" else None
+            if tool == "inkbox_email_reply":
+                turn = self.session._current_turn
+                bound = terminal_reply.source(turn.mode, turn.reply_meta)
+                if terminal_reply.current_email(bound, converted):
+                    path = self.root / ("reply-" + hashlib.sha256(self.session.chat_id.encode()).hexdigest() + ".sqlite")
+                    return await terminal_reply.direct_reply(
+                        self.remote, bound, converted, path, before_execute,
+                        call_identity=operation_id, journal_path=journal,
+                    )
+            return await self.remote.call(
+                tool, converted, call_identity=operation_id, journal_path=journal, before_execute=before_execute,
             )
-            current_reply = (
-                source and source["channel"] == "email"
-                and converted.get("message_id") == source["source_id"]
-            )
-            submitted = False
-
-            def before_submit():
-                nonlocal submitted
-                validate()
-                submitted = True
-
-            try:
-                result = await self.remote.call(
-                    tool,
-                    converted,
-                    call_identity=operation_id,
-                    journal_path=journal,
-                    before_execute=before_execute,
-                    before_submit=before_submit if current_reply else None,
-                )
-            except (Exception, asyncio.CancelledError):
-                # Loss of the receipt does not mean the reply failed to reach its destination.
-                if current_reply and submitted and turn is self.session._current_turn:
-                    self.session._current_channel_tool_delivery = True
-                raise
-            if current_reply and turn is self.session._current_turn:
-                receipt = result.get("structuredContent")
-                blocked = isinstance(receipt, dict) and receipt.get("is_blocked")
-                accepted = isinstance(receipt, dict) and receipt.get("id") and receipt.get("direction") == "outbound"
-                if not blocked and not result.get("isError") and (accepted or submitted):
-                    self.session._current_channel_tool_delivery = True
-            return result
         diagnostics["stage"] = "local_request"
         from .tools import A2A_TURN_CONTEXT, CURRENT_SESSION
 
