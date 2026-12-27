@@ -569,4 +569,72 @@ def test_no_schedule_context_for_capture_delegated_or_standalone_turns(tmp_path,
         owner.session._current_turn.inbound_email_id = message.id
         owner.calls.clear()
         assert await hook("check") == {}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome, expected", [
+    ("accepted", "accepted"), ("earlier", None), ("blocked", "uncertain"),
+    ("timeout", "uncertain"), ("preflight", None), ("error_result", "uncertain"),
+])
+def test_direct_reply_settles_current_email(tmp_path, monkeypatch, outcome, expected):
+    from inkbox.remote_mcp import RemoteMcp
+    from inkbox_claude.sessions import ContactSession
+
+    async def run():
+        owner = bridge(tmp_path, monkeypatch)
+        owner.session.chat_id = "chat"
+        owner.session._mcp_bridge = owner
+        turn = owner.session._current_turn = SimpleNamespace(mode="email", reply_meta={"message_id": "current"})
+        owner.remote = RemoteMcp(api_key="synthetic", base_url="https://example.test",
+                                 identity="example", journal_path=tmp_path / "calls.sqlite")
+
+        async def call(name, args, **kwargs):
+            kwargs["before_execute"]()
+            if outcome == "preflight":
+                raise TimeoutError()
+            if kwargs.get("before_submit"):
+                kwargs["before_submit"]()
+            if outcome == "timeout":
+                raise TimeoutError()
+            if outcome == "error_result":
+                return {"isError": True, "content": []}
+            return {"structuredContent": {"id": "sent", "direction": "outbound", "is_blocked": outcome == "blocked"}}
+
+        owner.remote.call = call
+        owner.remote_names = {"inkbox_email_reply"}
+        owner.bind({"session_id": "session", "prompt_id": "prompt", "tool_name": "mcp__inkbox__inkbox_email_reply"}, "reply")
+        parent = "earlier" if outcome == "earlier" else "current"
+        invocation = owner.call({"name": "inkbox_email_reply", "arguments": {"message_id": parent},
+                                 "_meta": {"claudecode/toolUseId": "reply"}})
+        if outcome in ("preflight", "timeout"):
+            with pytest.raises(TimeoutError):
+                await invocation
+        else:
+            await invocation
+        assert ContactSession._reply_settlement(owner.session, turn) == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", ["inkbox_reply_current", "inkbox_email_reply"])
+def test_uncertain_reply_does_not_invite_fallback(tmp_path, monkeypatch, name):
+    import json
+
+    async def run():
+        owner = bridge(tmp_path, monkeypatch)
+
+        async def call(params, diagnostics):
+            diagnostics["stage"] = "remote_request"
+            raise RemoteToolError("private failure detail")
+
+        async def body():
+            return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
+
+        owner.call = call
+        response = await owner.handle(SimpleNamespace(headers={"Authorization": "Bearer " + owner.token}, json=body))
+        message = json.loads(response.text)["error"]["message"]
+        assert "Do not send another" in message
+        assert "private" not in message
+
     asyncio.run(run())

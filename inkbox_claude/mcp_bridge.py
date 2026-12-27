@@ -316,12 +316,18 @@ class McpBridge:
                 diagnostics["stage"] = "remote_request"
 
             diagnostics["stage"] = "remote_preflight"
+            tool = COMPATIBILITY_NAMES.get(name, name)
+            if tool == "inkbox_email_reply":
+                turn = self.session._current_turn
+                bound = terminal_reply.source(turn.mode, turn.reply_meta)
+                if terminal_reply.current_email(bound, converted):
+                    path = self.root / ("reply-" + hashlib.sha256(self.session.chat_id.encode()).hexdigest() + ".sqlite")
+                    return await terminal_reply.direct_reply(
+                        self.remote, bound, converted, path, before_execute,
+                        call_identity=operation_id, journal_path=journal,
+                    )
             return await self.remote.call(
-                COMPATIBILITY_NAMES.get(name, name),
-                converted,
-                call_identity=operation_id,
-                journal_path=journal,
-                before_execute=before_execute,
+                tool, converted, call_identity=operation_id, journal_path=journal, before_execute=before_execute,
             )
         diagnostics["stage"] = "local_request"
         from .tools import A2A_TURN_CONTEXT, CURRENT_SESSION
@@ -347,6 +353,7 @@ class McpBridge:
         ):
             return web.Response(status=401)
         identifier = None
+        params = {}
         diagnostics = {"stage": "decode", "binding": "unchecked", "schema": "unchecked"}
         try:
             body = await request.json()
@@ -389,6 +396,9 @@ class McpBridge:
         except Exception as error:  # noqa: BLE001
             category = failure_category(error)
             message = "Tool request unavailable or no longer authorized"
+            if (isinstance(params, dict) and params.get("name") in (terminal_reply.NAME, "inkbox_email_reply")
+                    and diagnostics["stage"] in ("terminal_reply", "remote_request", "remote_preflight")):
+                message = "A reply may already have been sent. Do not send another message."
             if category == "schema":
                 diagnostics["schema"] = "failed"
                 field, rule, actual = schema_failure_detail(error)

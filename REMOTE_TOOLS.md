@@ -31,7 +31,8 @@ in place.
 `inkbox_reply_current` declares a terminal text reply to the admitted email or SMS
 message. Its destination comes from the original message; it accepts no destination
 argument. Accepted or submitted-but-unconfirmed replies suppress the automatic
-final text for that source. Progress and unrelated sends do not suppress it. An
+final text for that source. A direct `inkbox_email_reply` to the current message also suppresses
+the automatic reply when accepted or when its confirmation is lost after submission. Use ordinary sends for progress and unrelated messages. An
 uncertain helper call must be reconciled with the same text and operation; a
 pre-execution rejection still allows a later reply. Other channel-specific reply
 helpers retain their existing receipts and delivery behavior.
@@ -49,3 +50,15 @@ next idle turn after five minutes; the native conversation remains the same.
 Remote calls follow native permission decisions. The connection closes with its
 owner, and calls from retired turns cannot execute. Detached inbound work stays
 associated with its accepted delivery through completion or cancellation.
+
+### Choosing an email audience
+
+For a final email answer, use `inkbox_reply_current` with
+`{"text":"Thanks","audience":"sender"}` to use only the sender's reply address (including Reply-To).
+Omitting `audience` or choosing `"all"` keeps reply-all. Reuse the same text
+and audience on retry. Do not follow a final send with a separate confirmation.
+
+If a reply is explicitly rejected for a recipient mismatch, correct the recipients
+and retry. A rejected sender-only reply never becomes an automatic group reply.
+If delivery is uncertain, check the sent messages before taking further action.
+Retry state can expire. Never start a new send to resolve an unknown outcome. An earlier accepted reply never sends a second body.

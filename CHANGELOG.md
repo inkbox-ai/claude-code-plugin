@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.2.40 (unreleased)
+## 0.2.41 (unreleased)
 
 - Keep the original reply address for reminders scheduled from a direct email. Use the selected model for each hosted turn.
+
+## 0.2.40 (unreleased)
+
+- Choose sender-only delivery for final email replies with `inkbox_reply_current`. The default remains reply-all.
+- A direct reply to the current email counts as the final answer. Use a separate send for progress updates.
+- Retry a corrected email after a confirmed rejection. An uncertain send still suppresses automatic follow-ups.
 
 ## 0.2.39 (unreleased)
 
