@@ -1472,7 +1472,7 @@ class ContactSession:
                 reply_state = self._reply_settlement(turn)
                 if reply_state is not None:
                     turn.failure = None
-                if reply_state == "accepted":
+                if reply_state in ("accepted", "withheld"):
                     if turn.mode == "whatsapp":
                         await self.receipt(turn.mode, turn.reply_meta or {}, "done")
                     return ""
@@ -1518,7 +1518,10 @@ class ContactSession:
         reply_state = self._reply_settlement(turn)
         if reply_state == "uncertain":
             raise _TerminalReplyUncertain("Terminal reply delivery could not be confirmed")
-        if reply_state == "accepted":
+        if reply_state == "withheld":
+            reply = "[SILENT]"
+            turn.failure = None
+        elif reply_state == "accepted":
             # The agent's reply went out, so a later refusal does not fail the delivery.
             turn.failure = None
             self._current_channel_tool_delivery = True
