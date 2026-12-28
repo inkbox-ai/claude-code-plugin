@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.41 (unreleased)
+
+- Allow more time to load a conversation before sending a message to the agent.
+
 ## 0.2.40 (unreleased)
 
 - Choose sender-only delivery for final email replies with `inkbox_reply_current`. The default remains reply-all.

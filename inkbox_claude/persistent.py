@@ -137,11 +137,11 @@ class NativeTurn:
         # A lost acknowledgement may have reserved this nonce. Reconcile it
         # with the host before submission. Never retry the native turn itself.
         delays = (0.25, 0.5, 1, 2, 4, 6, 8)
-        deadline = asyncio.get_running_loop().time() + 45
+        deadline = asyncio.get_running_loop().time() + 65
         for attempt in range(len(delays) + 1):
             writer = None
             try:
-                async with asyncio.timeout_at(min(deadline, asyncio.get_running_loop().time() + 12)):
+                async with asyncio.timeout_at(min(deadline, asyncio.get_running_loop().time() + 20)):
                     reader, writer = await asyncio.open_unix_connection(self.socket_path)
                     connection = ModelInput(reader, writer, binding, bundle)
                     connection.send("open", **({"previous_session": self.previous_session} if self.previous_session else {}))
