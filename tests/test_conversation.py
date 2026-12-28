@@ -623,7 +623,8 @@ def test_webhook_requires_verified_delivery(monkeypatch):
     assert asyncio.run(gateway._handle_webhook(request)).status == 503
 
 
-def test_lost_open_reuses_reservation_only_before_submission(tmp_path, monkeypatch):
+@pytest.mark.parametrize("response_times", [(0, 0), (16, 16, 16)])
+def test_lost_open_reuses_reservation_only_before_submission(tmp_path, monkeypatch, response_times):
     from inkbox_claude.persistent import NativeTurn
 
     monkeypatch.chdir(tmp_path)
@@ -631,12 +632,19 @@ def test_lost_open_reuses_reservation_only_before_submission(tmp_path, monkeypat
 
     async def scenario():
         attempts = []
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        elapsed = 0
+        monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
 
         async def serve(reader, writer):
+            nonlocal elapsed
             try:
                 frame = json.loads(await reader.readline())
                 attempts.append(frame["binding"])
-                if len(attempts) == 2:
+                elapsed += response_times[len(attempts) - 1]
+                await asyncio.sleep(0)
+                if len(attempts) == len(response_times):
                     ready = dict(op="ready", binding=frame["binding"], generation="one",
                                  known_ids=[], admitted=True)
                     writer.write(json.dumps(ready).encode() + b"\n")
@@ -646,10 +654,11 @@ def test_lost_open_reuses_reservation_only_before_submission(tmp_path, monkeypat
 
         turn = NativeTurn("model.sock", "k" * 64, bundle)
         async with await asyncio.start_unix_server(serve, "model.sock"):
-            with pytest.raises(OSError):
+            with pytest.raises(OSError, match="after admission"):
                 async with turn.open("session", "live"):
                     raise OSError("after admission")
-        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        assert len(attempts) == len(response_times)
+        assert all(binding == attempts[0] for binding in attempts)
         assert turn.bundle is None
 
     asyncio.run(scenario())
