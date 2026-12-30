@@ -10,14 +10,16 @@ import os
 import secrets
 import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import httpx
 from aiohttp import web
 from inkbox.remote_mcp import RemoteMcp, RemoteToolError
 from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
 
-from . import terminal_reply
+from . import schedule_context, terminal_reply
 from .remote_compat import COMPATIBILITY_NAMES, compatibility_arguments
 
 logger = logging.getLogger(__name__)
@@ -65,11 +67,21 @@ def schema_failure_detail(error):
     return field, rule, actual
 
 
+@dataclass
+class _BoundCall:
+    operation_id: str
+    session_id: str
+    tool: str
+    validate: Callable[[], None]
+    schedule: schedule_context.ScheduleInput | None = None
+
+
 class McpBridge:
     def __init__(self, local_server, client, cfg, session):
         self.local = local_server["instance"]
         self.client, self.cfg, self.session = client, cfg, session
         self.remote = None
+        self.identity_id = None
         self.remote_names = frozenset()
         self.tools = None
         self.refreshed_at = 0.0
@@ -117,6 +129,7 @@ class McpBridge:
             raise RemoteToolError("The native turn has too many pending tool calls")
         turn = self.session._current_turn
         generation = self.session._client_generation
+        source = getattr(turn, "inbound_email_id", None)
 
         def validate():
             if (
@@ -125,6 +138,7 @@ class McpBridge:
                 or not self.session._turn_active
                 or self.session._interrupting
                 or self.session._client_generation != generation
+                or getattr(turn, "inbound_email_id", None) != source
             ):
                 raise RemoteToolError(
                     "The native turn ended before this tool operation"
@@ -134,12 +148,24 @@ class McpBridge:
         identity = hashlib.sha256(
             json.dumps(values, separators=(",", ":")).encode()
         ).hexdigest()
-        self.calls[call_id] = (
-            identity,
-            values[0],
-            str(hook.get("tool_name") or ""),
-            validate,
-        )
+        tool = str(hook.get("tool_name") or "")
+        previous = self.calls.get(call_id)
+        if previous:
+            previous.validate()
+            if (previous.operation_id, previous.tool) != (identity, tool):
+                raise RemoteToolError("The tool call binding changed")
+            return
+        self.calls[call_id] = _BoundCall(identity, values[0], tool, validate)
+
+    async def prepare_schedule(self, hook, call_id):
+        """Freeze the approved prompt for every retry of this native call."""
+        entry = self.calls[call_id]
+        if entry.schedule is None:
+            prepared = await schedule_context.prepare(self, self.session._current_turn, hook)
+            entry.validate()
+            if entry.schedule is None:
+                entry.schedule = prepared
+        return entry.schedule.hook_output(hook["tool_input"]) if entry.schedule else {}
 
     async def catalog(self):
         if self.tools is None:
@@ -204,6 +230,7 @@ class McpBridge:
         if names & {tool["name"] for tool in local}:
             raise RemoteToolError("A remote tool conflicts with a local tool")
         self.remote, self.remote_names = remote, frozenset(names)
+        self.identity_id = str(identity.id)
         retained = []
         for tool in local:
             replacement = COMPATIBILITY_NAMES.get(tool["name"])
@@ -248,13 +275,15 @@ class McpBridge:
             entry = self.calls.get(call_id) if isinstance(call_id, str) else None
             diagnostics["binding"] = (
                 "missing" if entry is None else
-                "matched" if entry[2] == "mcp__inkbox__" + name else "mismatch"
+                "matched" if entry.tool == "mcp__inkbox__" + name else "mismatch"
             )
-            if entry is None or entry[2] != "mcp__inkbox__" + name:
+            if entry is None or entry.tool != "mcp__inkbox__" + name:
                 raise RemoteToolError(
                     "The tool call is not bound to an active native operation"
                 )
-            operation_id, session_id, _, validate = entry
+            operation_id, session_id, validate = entry.operation_id, entry.session_id, entry.validate
+            if entry.schedule and entry.schedule.prompt != arguments.get("prompt"):
+                raise RemoteToolError("The submitted schedule differs from the approved prompt")
             if name == terminal_reply.NAME:
                 diagnostics["stage"] = "terminal_reply"
                 turn = self.session._current_turn

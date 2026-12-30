@@ -186,3 +186,65 @@ def test_native_http_preserves_call_identity_and_approval(
             worker.join(timeout=2)
 
     asyncio.run(asyncio.wait_for(run(), 50))
+
+
+def test_native_approval_and_schedule_see_the_same_requester(tmp_path, monkeypatch):
+    """The real PreToolUse transport must preserve the prepared input through consent."""
+    from inkbox_claude.sessions import ContactSession
+    from tests.test_mcp_bridge import email_schedule
+
+    async def run():
+        bridge, _, message, _, received = email_schedule(tmp_path, monkeypatch)
+        name = "inkbox_schedule_create"
+
+        class Model(Mock):
+            results: ClassVar[list] = []
+            captured_results: ClassVar[list] = []
+            captured_tools: ClassVar[list] = []
+            tool_name = "mcp__inkbox__" + name
+            tool_input = {"prompt": "Email the original requester", "name": "Reminder"}
+
+        async def catalog():
+            return [{"name": name, "description": "Schedule a task", "inputSchema": {
+                "type": "object", "properties": {"prompt": {"type": "string"}, "name": {"type": "string"}},
+                "required": ["name", "prompt"],
+            }}]
+
+        async def hook(value, call_id, context):
+            return await ContactSession._observe_a2a_tool_start(bridge.session, value, call_id, context)
+
+        approvals = []
+
+        async def permission(tool, args, context):
+            approvals.append(args)
+            return PermissionResultAllow(updated_input=args)
+
+        bridge.catalog = catalog
+        model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        worker = threading.Thread(target=model.serve_forever, daemon=True)
+        worker.start()
+        config = await bridge.start()
+        options = ClaudeAgentOptions(
+            cwd=str(tmp_path), setting_sources=[], mcp_servers={"inkbox": config},
+            can_use_tool=permission, hooks={"PreToolUse": [HookMatcher(hooks=[hook])]},
+            env={"CLAUDE_CONFIG_DIR": str(tmp_path / "config"), "ANTHROPIC_API_KEY": "synthetic-local-only",
+                 "ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{model.server_port}",
+                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
+                 "ENABLE_TOOL_SEARCH": "false"},
+        )
+        try:
+            async with ClaudeSDKClient(options=options) as client:
+                await client.query("Schedule the synthetic reminder.")
+                async for msg in client.receive_response():
+                    if isinstance(msg, ResultMessage):
+                        assert not msg.is_error
+                        break
+            assert len(approvals) == 1 and message.id in approvals[0]["prompt"]
+            assert len(received) == 1 and received[0][1] == approvals[0]
+        finally:
+            await bridge.close()
+            model.shutdown()
+            model.server_close()
+            worker.join(timeout=2)
+
+    asyncio.run(asyncio.wait_for(run(), 50))
